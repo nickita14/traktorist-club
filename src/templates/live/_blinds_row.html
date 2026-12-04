@@ -22,7 +22,7 @@ the row just added, which live.js focuses.{% endcomment %}
           <span class="blinds-span"></span>
         {% elif level.blinds_editable %}
           <input id="small-{{ row.position }}" class="live-input live-input-xs" type="number" inputmode="numeric" enterkeyhint="next" min="1" name="small" value="{{ row.small_blind }}" data-big="big-{{ row.position }}" aria-label="Малый блайнд, уровень {{ row.number }}">
-          <input id="big-{{ row.position }}" class="live-input live-input-xs" type="number" inputmode="numeric" enterkeyhint="next" min="1" name="big" value="{{ row.big_blind }}" aria-label="Большой блайнд, уровень {{ row.number }}">
+          <input id="big-{{ row.position }}" class="live-input live-input-xs" type="number" inputmode="numeric" enterkeyhint="next" min="1" name="big" value="{{ row.big_blind }}"{% if row|big_by_hand %} data-manual{% endif %} aria-label="Большой блайнд, уровень {{ row.number }}">
         {% else %}
           <span class="font-num">{{ row.small_blind|money }}</span><span class="font-num">{{ row.big_blind|money }}</span>
         {% endif %}

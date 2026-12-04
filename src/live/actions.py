@@ -23,6 +23,7 @@ from django.db.models import F, Max, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
+from club.formatting import format_money
 from club.models import (
     LIVE_STAGES_BY_KIND,
     BlindStructure,
@@ -880,6 +881,8 @@ def add_minute(game_pk: int, key: uuid.UUID, user) -> Outcome:
 
 LEVEL_FIELDS = ("small_blind", "big_blind", "ante", "minutes", "label", "addon_break")
 MAX_MINUTES = 240
+# A sane ceiling for a blind, far above any real structure and below the column's limit.
+MAX_BLIND = 1_000_000
 
 
 def _level_snapshot(level: TimerLevel) -> dict:
@@ -899,6 +902,8 @@ def _check_minutes(current: clock.Clock, row: clock.Row, minutes: int) -> None:
 def _check_blinds(small: int, big: int, ante: int) -> None:
     if not 1 <= small <= big:
         raise RuleError("Блайнды: малый от 1 и не больше большого.")
+    if big > MAX_BLIND:
+        raise RuleError(f"Блайнды: не больше {format_money(MAX_BLIND)}.")
     if ante < 0:
         raise RuleError("Анте: от 0.")
 

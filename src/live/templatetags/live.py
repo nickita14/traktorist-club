@@ -17,6 +17,13 @@ def new_key() -> str:
 
 
 @register.filter
+def big_by_hand(row) -> bool:
+    """A level whose big blind is not twice its small one: the structure editor marks the field
+    typed by hand (``data-manual``), so the small blind no longer moves it."""
+    return row.big_blind != 2 * row.small_blind
+
+
+@register.filter
 def clock_text(delta: datetime.timedelta) -> str:
     """A duration as the blind clock shows it: '54:37', '1:04:37'."""
     return clock.format_clock(delta)

@@ -276,6 +276,46 @@ class TestStructureEditor:
         level = timer(timed).levels.get(position=5)
         assert (level.small_blind, level.big_blind, level.ante) == (200, 400, 25)
 
+    def test_posted_ante_changes_nothing(self, org, timed):
+        act(org, timed, "level-edit", target="", position=5, minutes=20, small=150, big=300,
+            ante=50)  # fmt: skip
+        assert timer(timed).levels.get(position=5).ante == 25  # its own, kept
+        act(org, timed, "level-edit", target="", position=1, minutes=20, small=25, big=50, ante=50)
+        assert timer(timed).levels.get(position=1).ante == 0
+        act(org, timed, "level-add", target="blinds", small=300, big=600, ante=50, minutes=15)
+        assert timer(timed).levels.get(position=8).ante == 0
+
+    @pytest.mark.parametrize(
+        ("small", "big"),
+        [(1_000_001, 2_000_002), (600_000, ""), (10**30, "")],  # the doubled one too
+    )
+    def test_blinds_have_a_ceiling(self, org, timed, small, big):
+        before = list(timer(timed).levels.values_list("small_blind", "big_blind"))
+        edit = act(org, timed, "level-edit", target="", position=5, minutes=20, small=small,
+                   big=big)  # fmt: skip
+        add = act(org, timed, "level-add", target="blinds", small=small, big=big, minutes=15)
+
+        for response in (edit, add):
+            assert response.status_code == 200
+            assert "toast-warn" in response.text
+            assert "Блайнды: не больше 1\u00a0000\u00a0000." in response.text
+        assert list(timer(timed).levels.values_list("small_blind", "big_blind")) == before
+
+    def test_ceiling_itself_is_allowed(self, org, timed):
+        act(org, timed, "level-add", target="blinds", small=500_000, big="", minutes=15)
+        level = timer(timed).levels.get(position=8)
+        assert (level.small_blind, level.big_blind) == (500_000, 1_000_000)
+
+    def test_big_blind_by_hand_is_rendered_so(self, org, timed):
+        timer(timed).levels.filter(position=5).update(small_blind=100, big_blind=250)
+        page = org.get(self.url(timed)).text
+        assert 'name="big" value="250" data-manual aria-label' in page
+        assert 'name="big" value="200" aria-label' in page  # 100 / 200 at position 3
+        # And in the answer to a row's save.
+        response = act(org, timed, "level-edit", target="", position=5, minutes=20, small=100,
+                       big=250)  # fmt: skip
+        assert 'name="big" value="250" data-manual aria-label' in response.text
+
     def test_empty_big_blind_is_twice_the_small(self, org, timed):
         act(org, timed, "level-edit", target="", position=5, minutes=25, small=150, big="")
         level = timer(timed).levels.get(position=5)

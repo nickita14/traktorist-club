@@ -60,7 +60,7 @@
     <div class="blinds-add">
       <span class="blinds-name field-label">Уровень</span>
       <input id="add-small" form="add-level" class="live-input live-input-xs" type="number" inputmode="numeric" min="1" name="small" value="{{ last_level.small_blind }}" data-big="add-big" aria-label="Малый блайнд нового уровня">
-      <input id="add-big" form="add-level" class="live-input live-input-xs" type="number" inputmode="numeric" min="1" name="big" value="{{ last_level.big_blind }}" aria-label="Большой блайнд нового уровня">
+      <input id="add-big" form="add-level" class="live-input live-input-xs" type="number" inputmode="numeric" min="1" name="big" value="{{ last_level.big_blind }}"{% if last_level|big_by_hand %} data-manual{% endif %} aria-label="Большой блайнд нового уровня">
       <input id="add-minutes" form="add-level" class="live-input live-input-xs" type="number" inputmode="numeric" min="1" max="240" name="minutes" value="{{ last_level.minutes }}" aria-label="Минут нового уровня">
 
       <span class="blinds-name field-label">Перерыв</span>

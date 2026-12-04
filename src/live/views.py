@@ -350,26 +350,24 @@ def _numbers(post, *names: str, minimum: int = 0) -> list[int]:
     return values
 
 
-def _blinds(post, *, ante: int | None) -> dict:
+def _blinds(post) -> dict:
     """Small and big blind from the structure editor. An empty big blind is twice the small one
-    (the editor fills it in while the small one is typed). The editor has no ante field (the club
-    plays without): a form without one gets ``ante``."""
+    (the editor fills it in while the small one is typed). A posted ante is ignored: the editor
+    has none (the club plays without), so an edit keeps the level's ante and a new level gets 0."""
     (small,) = _numbers(post, "small")
     (big,) = _numbers(post, "big") if post.get("big", "").strip() else (small * 2,)
-    if post.get("ante", "").strip():
-        (ante,) = _numbers(post, "ante")
-    return {"small": small, "big": big, "ante": ante}
+    return {"small": small, "big": big}
 
 
 def _edit_level(pk, key, user, post):
     (position, minutes) = _numbers(post, "position", "minutes", minimum=1)
-    blinds = _blinds(post, ante=None) if "small" in post else {}  # None: the level keeps its ante
+    blinds = _blinds(post) if "small" in post else {}  # no ante: the level keeps its own
     return actions.edit_level(pk, key, user, position, minutes=minutes, **blinds)
 
 
 def _add_level(pk, key, user, post):
     (minutes,) = _numbers(post, "minutes")
-    return actions.add_level(pk, key, user, minutes=minutes, **_blinds(post, ante=0))
+    return actions.add_level(pk, key, user, minutes=minutes, ante=0, **_blinds(post))
 
 
 def _add_break(pk, key, user, post):
