@@ -1,0 +1,4 @@
+{% comment %}The answer to a structure editor row (views.refresh with a level): the row and the toast,
+both out of band; the request itself swaps nothing.{% endcomment %}
+{% if level %}{% include "live/_blinds_row.html" with row_oob=True %}{% endif %}
+{% include "live/_toast.html" with undo_target="blinds" %}

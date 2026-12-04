@@ -23,6 +23,7 @@ from django.db.models import F, Max, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
+from club.formatting import format_money
 from club.models import (
     LIVE_STAGES_BY_KIND,
     BlindStructure,
@@ -880,6 +881,8 @@ def add_minute(game_pk: int, key: uuid.UUID, user) -> Outcome:
 
 LEVEL_FIELDS = ("small_blind", "big_blind", "ante", "minutes", "label", "addon_break")
 MAX_MINUTES = 240
+# A sane ceiling for a blind, far above any real structure and below the column's limit.
+MAX_BLIND = 1_000_000
 
 
 def _level_snapshot(level: TimerLevel) -> dict:
@@ -899,6 +902,8 @@ def _check_minutes(current: clock.Clock, row: clock.Row, minutes: int) -> None:
 def _check_blinds(small: int, big: int, ante: int) -> None:
     if not 1 <= small <= big:
         raise RuleError("Блайнды: малый от 1 и не больше большого.")
+    if big > MAX_BLIND:
+        raise RuleError(f"Блайнды: не больше {format_money(MAX_BLIND)}.")
     if ante < 0:
         raise RuleError("Анте: от 0.")
 
@@ -914,7 +919,8 @@ def edit_level(
     big: int | None = None,
     ante: int | None = None,
 ) -> Outcome:
-    """Set a row's minutes and, for a level, its blinds and ante."""
+    """Set a row's minutes and, for a level, its blinds and ante (``ante=None`` keeps the
+    level's own: the phone editor has no ante field)."""
 
     def operation(game: Game) -> Change:
         timer = _timer(game)
@@ -925,10 +931,11 @@ def edit_level(
         row = next(row for row in current.rows if row.position == position)
         _check_minutes(current, row, minutes)
         values = {"minutes": minutes}
-        if not row.is_break and None not in (small, big, ante):
-            _check_blinds(small, big, ante)
-            values |= {"small_blind": small, "big_blind": big, "ante": ante}
-            changed = (small, big, ante) != (row.small_blind, row.big_blind, row.ante)
+        if not row.is_break and None not in (small, big):
+            new_ante = row.ante if ante is None else ante
+            _check_blinds(small, big, new_ante)
+            values |= {"small_blind": small, "big_blind": big, "ante": new_ante}
+            changed = (small, big, new_ante) != (row.small_blind, row.big_blind, row.ante)
             if changed and row == current.current and not current.fix_blinds_open:
                 raise RuleError(
                     "Блайнды идущего уровня правят только на паузе или в первую минуту."
