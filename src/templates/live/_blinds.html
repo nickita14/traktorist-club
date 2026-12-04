@@ -1,5 +1,5 @@
 {% load ledger live %}
-{# The game's own blind structure. Played rows are locked; edits reach the display on its next sync. #}
+{# The game's own blind structure. Played rows are locked; edits reach the display on its next sync. No ante column: the club plays without (the model keeps the field, new levels get 0). #}
 <section id="blinds"{% if timer %} hx-get="{% url 'live:blinds' game.pk %}" hx-trigger="every {{ poll_seconds }}s" hx-target="this" hx-swap="outerHTML" data-poll{% endif %}>
   {% if not timer %}
     <h1 class="live-title">Таймер блайндов</h1>
@@ -42,38 +42,10 @@
     </form>
 
     <div class="blinds-head" aria-hidden="true">
-      <span></span><span>Мал.</span><span>Бол.</span><span>Анте</span><span>Мин</span>
+      <span></span><span>Мал.</span><span>Бол.</span><span>Мин</span>
     </div>
     <ol class="blinds-list">
-      {% for level in rows %}
-        {% with row=level.row %}
-          <li class="blinds-row{% if level.played %} blinds-row-played{% elif level.current %} blinds-row-current{% endif %}"{% if level.current %} aria-current="step"{% endif %}>
-            {% if level.played %}
-              <span class="blinds-name">{% if row.is_break %}{{ row.label }}{% else %}<span class="font-num">{{ row.number }}</span>{% endif %}</span>
-              {% if row.is_break %}<span class="blinds-span"></span>{% else %}
-                <span class="font-num">{{ row.small_blind|money }}</span><span class="font-num">{{ row.big_blind|money }}</span><span class="font-num">{% if row.ante %}{{ row.ante|money }}{% else %}·{% endif %}</span>
-              {% endif %}
-              <span class="font-num">{{ row.minutes }}</span>
-            {% else %}
-              <form class="contents" hx-post="{% url 'live:act' game.pk 'level-edit' %}" hx-trigger="change" hx-target="#blinds" hx-swap="outerHTML">
-                <input type="hidden" name="key" value="{% new_key %}">
-                <input type="hidden" name="position" value="{{ row.position }}">
-                <span class="blinds-name">{% if row.is_break %}{{ row.label }}{% else %}<span class="font-num">{{ row.number }}</span>{% endif %}{% if level.current %} <span class="blinds-now">идёт</span>{% endif %}</span>
-                {% if row.is_break %}
-                  <span class="blinds-span"></span>
-                {% elif level.blinds_editable %}
-                  <input id="small-{{ row.position }}" class="live-input live-input-xs" type="number" inputmode="numeric" min="1" name="small" value="{{ row.small_blind }}" aria-label="Малый блайнд, уровень {{ row.number }}">
-                  <input id="big-{{ row.position }}" class="live-input live-input-xs" type="number" inputmode="numeric" min="1" name="big" value="{{ row.big_blind }}" aria-label="Большой блайнд, уровень {{ row.number }}">
-                  <input id="ante-{{ row.position }}" class="live-input live-input-xs" type="number" inputmode="numeric" min="0" name="ante" value="{{ row.ante }}" aria-label="Анте, уровень {{ row.number }}">
-                {% else %}
-                  <span class="font-num">{{ row.small_blind|money }}</span><span class="font-num">{{ row.big_blind|money }}</span><span class="font-num">{% if row.ante %}{{ row.ante|money }}{% else %}·{% endif %}</span>
-                {% endif %}
-                <input id="minutes-{{ row.position }}" class="live-input live-input-xs" type="number" inputmode="numeric" min="1" max="240" name="minutes" value="{{ row.minutes }}" aria-label="Минут: {% if row.is_break %}{{ row.label }}{% else %}уровень {{ row.number }}{% endif %}">
-              </form>
-            {% endif %}
-          </li>
-        {% endwith %}
-      {% endfor %}
+      {% for level in rows %}{% include "live/_blinds_row.html" %}{% endfor %}
     </ol>
     {% if clock.finished %}<p class="phase-note mt-2">уровни закончились · добавьте уровень</p>{% endif %}
 
@@ -87,9 +59,8 @@
     </form>
     <div class="blinds-add">
       <span class="blinds-name field-label">Уровень</span>
-      <input id="add-small" form="add-level" class="live-input live-input-xs" type="number" inputmode="numeric" min="1" name="small" value="{{ last_level.small_blind }}" aria-label="Малый блайнд нового уровня">
+      <input id="add-small" form="add-level" class="live-input live-input-xs" type="number" inputmode="numeric" min="1" name="small" value="{{ last_level.small_blind }}" data-big="add-big" aria-label="Малый блайнд нового уровня">
       <input id="add-big" form="add-level" class="live-input live-input-xs" type="number" inputmode="numeric" min="1" name="big" value="{{ last_level.big_blind }}" aria-label="Большой блайнд нового уровня">
-      <input id="add-ante" form="add-level" class="live-input live-input-xs" type="number" inputmode="numeric" min="0" name="ante" value="{{ last_level.ante }}" aria-label="Анте нового уровня">
       <input id="add-minutes" form="add-level" class="live-input live-input-xs" type="number" inputmode="numeric" min="1" max="240" name="minutes" value="{{ last_level.minutes }}" aria-label="Минут нового уровня">
 
       <span class="blinds-name field-label">Перерыв</span>

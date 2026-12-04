@@ -914,7 +914,8 @@ def edit_level(
     big: int | None = None,
     ante: int | None = None,
 ) -> Outcome:
-    """Set a row's minutes and, for a level, its blinds and ante."""
+    """Set a row's minutes and, for a level, its blinds and ante (``ante=None`` keeps the
+    level's own: the phone editor has no ante field)."""
 
     def operation(game: Game) -> Change:
         timer = _timer(game)
@@ -925,10 +926,11 @@ def edit_level(
         row = next(row for row in current.rows if row.position == position)
         _check_minutes(current, row, minutes)
         values = {"minutes": minutes}
-        if not row.is_break and None not in (small, big, ante):
-            _check_blinds(small, big, ante)
-            values |= {"small_blind": small, "big_blind": big, "ante": ante}
-            changed = (small, big, ante) != (row.small_blind, row.big_blind, row.ante)
+        if not row.is_break and None not in (small, big):
+            new_ante = row.ante if ante is None else ante
+            _check_blinds(small, big, new_ante)
+            values |= {"small_blind": small, "big_blind": big, "ante": new_ante}
+            changed = (small, big, new_ante) != (row.small_blind, row.big_blind, row.ante)
             if changed and row == current.current and not current.fix_blinds_open:
                 raise RuleError(
                     "Блайнды идущего уровня правят только на паузе или в первую минуту."

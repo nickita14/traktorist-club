@@ -4,8 +4,13 @@
  * - A failed request (no network, timeout, server error) shows a red banner with a retry. The
  *   retry sends the same request again, with the same idempotency key, so an action that did
  *   reach the server is not recorded twice.
- * - The board's periodic refresh is skipped while the banner is up, a sheet is open or an input
- *   has focus, so it never replaces what the organizer is typing.
+ * - The periodic refresh (board, structure editor) is skipped while the banner is up or a sheet
+ *   is open; it is skipped, and its answer dropped, only when it would replace the field in use
+ *   or a structure editor row being saved. Nothing else holds it back.
+ * - The structure editor saves a row when focus leaves it (or the page is hidden), never while
+ *   its fields are typed in; Enter ("Далее") goes to the next field, then the next row; the big
+ *   blind follows the small one (twice it) until it is typed by hand; a row just added gets the
+ *   focus; a row refused while focus is in it is marked unsaved until a save succeeds.
  * - Quick amount buttons fill an input; the bottom sheet closes on its backdrop, "×" or Escape.
  * - The blind timer on the board counts its seconds down from what the server rendered and
  *   refreshes the board when the level runs out.
@@ -71,18 +76,149 @@
     htmx.ajax(verb, path, { source, target, values });
   }
 
-  function typing() {
+  const LEVEL_FORM = "form[data-level-form]";
+
+  // What a poll (the board, the structure editor) must not replace: the field in use, or a
+  // structure editor row whose save is on its way (bounded by the htmx timeout). Only inside the
+  // poll's own target: anything else on the page never holds it back. A row typed in and left
+  // has already been sent (on focusout, or when the page is hidden), so it holds nothing back.
+  function pollWouldReplaceWork(target) {
+    if (!target) {
+      return false;
+    }
     const active = document.activeElement;
-    return Boolean(active && active.matches("input, textarea, select"));
+    if (active?.matches("input, textarea, select") && target.contains(active)) {
+      return true;
+    }
+    return target.querySelector(`${LEVEL_FORM}.htmx-request`) !== null;
   }
 
   document.addEventListener("htmx:beforeRequest", (event) => {
-    if (!event.detail.elt.hasAttribute("data-poll")) {
+    const { elt, target } = event.detail;
+    if (!elt.hasAttribute("data-poll")) {
       return;
     }
-    if (!banner().hidden || sheet().childElementCount > 0 || typing()) {
+    if (!banner().hidden || sheet().childElementCount > 0 || pollWouldReplaceWork(target ?? elt)) {
       event.preventDefault();
     }
+  });
+
+  // The poll answered after the organizer started typing there: keep the page as it is, the next
+  // poll brings the news. (detail.elt is the target here; the poll is the element that sent it.)
+  document.addEventListener("htmx:beforeSwap", (event) => {
+    const source = event.detail.requestConfig?.elt;
+    if (source?.hasAttribute("data-poll") && pollWouldReplaceWork(event.detail.target)) {
+      event.detail.shouldSwap = false;
+    }
+  });
+
+  // The structure editor (live/_blinds_row.html). A row is one form; it is posted only when focus
+  // leaves it, and its answer (the row, out of band) is not swapped in while focus is back in it
+  // or it was typed in again. The idempotency key is spent either way, so the fresh one is kept.
+  document.addEventListener("input", (event) => {
+    const field = event.target;
+    const form = field.form;
+    if (form?.matches(LEVEL_FORM)) {
+      form.dataset.dirty = "";
+    }
+    if (field.dataset.big) {
+      const big = document.getElementById(field.dataset.big);
+      if (big && !("manual" in big.dataset)) {
+        big.value = field.value === "" ? "" : String(Number(field.value) * 2);
+      }
+    } else if (field.matches?.("input[name=big]")) {
+      // Typed by hand: the small blind no longer moves it (cleared: it follows again).
+      if (field.value === "") {
+        delete field.dataset.manual;
+      } else {
+        field.dataset.manual = "";
+      }
+    }
+  });
+
+  document.addEventListener("focusout", (event) => {
+    const form = event.target.form;
+    if (!form?.matches(LEVEL_FORM) || !("dirty" in form.dataset)) {
+      return;
+    }
+    if (event.relatedTarget?.form === form) {
+      return; // still in the same row
+    }
+    delete form.dataset.dirty;
+    htmx.trigger(form, "level-save");
+  });
+
+  // The phone locked or the tab went to the background with a row typed in: send it now.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "hidden") {
+      return;
+    }
+    for (const form of document.querySelectorAll(`${LEVEL_FORM}[data-dirty]`)) {
+      delete form.dataset.dirty;
+      htmx.trigger(form, "level-save");
+    }
+  });
+
+  // A row the server refused while focus was back in it keeps what was typed: a red outline and
+  // a note say it is not saved (the toast may be gone), until a save of that row succeeds.
+  function markUnsaved(row, message) {
+    row.classList.toggle("blinds-row-unsaved", message !== null);
+    let note = row.querySelector(".blinds-unsaved-note");
+    if (message === null) {
+      note?.remove();
+      return;
+    }
+    if (!note) {
+      note = document.createElement("p");
+      note.className = "blinds-unsaved-note";
+      row.append(note);
+    }
+    note.textContent = `Не сохранено: ${message}`;
+  }
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || !event.target.form?.matches(LEVEL_FORM)) {
+      return;
+    }
+    event.preventDefault(); // never a native submit (a break row has a single field)
+    const fields = [...document.querySelectorAll(`${LEVEL_FORM} input:not([type=hidden])`)];
+    const next = fields[fields.indexOf(event.target) + 1];
+    if (next) {
+      next.focus({ preventScroll: true });
+      next.scrollIntoView({ block: "nearest" });
+    } else {
+      event.target.blur(); // the last row: saves it and closes the keypad
+    }
+  });
+
+  document.addEventListener("htmx:oobBeforeSwap", (event) => {
+    const row = event.detail.target;
+    const form = row.querySelector?.(LEVEL_FORM);
+    if (!row.matches?.(".blinds-row") || !form) {
+      return;
+    }
+    if (row.contains(document.activeElement) || "dirty" in form.dataset) {
+      event.detail.shouldSwap = false;
+      const fragment = event.detail.fragment;
+      const fresh = fragment.querySelector('input[name="key"]');
+      if (fresh) {
+        form.querySelector('input[name="key"]').value = fresh.value;
+      }
+      const answer = fragment.querySelector(".blinds-row");
+      markUnsaved(row, answer?.getAttribute("data-save-refused") ?? null);
+    }
+  });
+
+  // "+ Уровень" / "+ Перерыв": the new row's first field, scrolled only as far as needed.
+  document.addEventListener("htmx:afterSettle", () => {
+    const form = document.querySelector(`${LEVEL_FORM}[data-focus-new]`);
+    if (!form) {
+      return;
+    }
+    delete form.dataset.focusNew;
+    const field = form.querySelector("input:not([type=hidden])");
+    field.focus({ preventScroll: true });
+    field.scrollIntoView({ block: "nearest" });
   });
 
   function closeSheet() {

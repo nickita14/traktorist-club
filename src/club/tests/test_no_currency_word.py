@@ -61,7 +61,14 @@ class Pages:
         self.rendered: set[str] = set()
 
     def get(self, url: str, data: dict | None = None) -> str:
-        response = self.client.get(url, data or {}, follow=url == reverse("home"))
+        return self.check(url, self.client.get(url, data or {}, follow=url == reverse("home")))
+
+    def post(self, url: str, data: dict) -> str:
+        """An htmx action whose answer has its own template (a structure editor row)."""
+        data = {"key": str(key())} | data
+        return self.check(url, self.client.post(url, data, headers={"HX-Request": "true"}))
+
+    def check(self, url: str, response) -> str:
         assert response.status_code == 200, (url, response.status_code)
         self.rendered |= {t.name for t in response.templates if t.name}
         html = response.content.decode()
@@ -142,6 +149,8 @@ def test_public_and_live_pages(organizer_client, client, club, award_rules):
     pages.get(live("bust", tour.pk, paid[1].pk))
     pages.get(live("seating", tour.pk))
     pages.get(live("blinds", tour.pk))
+    edit = {"position": 3, "minutes": 20, "small": 100, "big": ""}
+    assert "toast" in pages.post(live("act", tour.pk, "level-edit"), edit)
     pages.get(live("tablo", tour.pk))
     token = BlindTimer.objects.get(game=tour).display_token
     pages.get(reverse("tablo_public", args=[token]))

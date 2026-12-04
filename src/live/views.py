@@ -228,19 +228,34 @@ def refresh(
     outcome: Outcome | None = None,
     message: str | None = None,
     warning: bool = True,
+    level: int | None = None,
+    focus_new_row: bool = False,
 ):
     """The answer to a mutating htmx request: the targeted fragment plus a toast (the action
-    with "отменить", or a plain message; a warning is a refused action)."""
+    with "отменить", or a plain message; a warning is a refused action).
+
+    A structure editor row (``level``, its position) gets only itself and the toast, both out of
+    band: the request swaps nothing, so the field the organizer is typing in is never replaced
+    (``assets/js/live.js`` also skips the row while focus is back in it). ``focus_new_row`` marks
+    the last row of the editor, for live.js to focus after "+ Уровень" / "+ Перерыв"."""
     game = Game.objects.select_related("season").filter(pk=game_pk).first()
     if game is None:
         return _hx_redirect(reverse("live:index"))
     if not game.is_live:
         return _hx_redirect(reverse("game_detail", args=[game.pk]))
-    if request.headers.get("HX-Target") == "player-list":
+    if level is not None:
+        context = blinds_context(request, game)
+        rows = context.get("rows", [])
+        context["level"] = next((row for row in rows if row.row.position == level), None)
+        context["row_refused"] = message  # only a refused save has a message
+        fragment = "live/_level_saved.html"
+    elif request.headers.get("HX-Target") == "player-list":
         context = seating_context(game, request.POST.get("q", ""))
         fragment = "live/_seating_list.html"
     elif request.headers.get("HX-Target") == "blinds":
         context = blinds_context(request, game)
+        if focus_new_row and context.get("rows"):
+            context["focus_position"] = context["rows"][-1].row.position
         fragment = "live/_blinds.html"
     else:
         context = board_context(game, request.POST.get("q", ""))
@@ -335,18 +350,26 @@ def _numbers(post, *names: str, minimum: int = 0) -> list[int]:
     return values
 
 
+def _blinds(post, *, ante: int | None) -> dict:
+    """Small and big blind from the structure editor. An empty big blind is twice the small one
+    (the editor fills it in while the small one is typed). The editor has no ante field (the club
+    plays without): a form without one gets ``ante``."""
+    (small,) = _numbers(post, "small")
+    (big,) = _numbers(post, "big") if post.get("big", "").strip() else (small * 2,)
+    if post.get("ante", "").strip():
+        (ante,) = _numbers(post, "ante")
+    return {"small": small, "big": big, "ante": ante}
+
+
 def _edit_level(pk, key, user, post):
     (position, minutes) = _numbers(post, "position", "minutes", minimum=1)
-    blinds = {}
-    if "small" in post:
-        small, big, ante = _numbers(post, "small", "big", "ante")
-        blinds = {"small": small, "big": big, "ante": ante}
+    blinds = _blinds(post, ante=None) if "small" in post else {}  # None: the level keeps its ante
     return actions.edit_level(pk, key, user, position, minutes=minutes, **blinds)
 
 
 def _add_level(pk, key, user, post):
-    small, big, ante, minutes = _numbers(post, "small", "big", "ante", "minutes")
-    return actions.add_level(pk, key, user, small=small, big=big, ante=ante, minutes=minutes)
+    (minutes,) = _numbers(post, "minutes")
+    return actions.add_level(pk, key, user, minutes=minutes, **_blinds(post, ante=0))
 
 
 def _add_break(pk, key, user, post):
@@ -424,19 +447,24 @@ def act(request, pk: int, name: str):
     key = _key(request)
     if operation is None or key is None:
         return HttpResponseBadRequest("Неизвестное действие.")
+    # A structure editor row answers with itself only (0: no such row, the toast alone).
+    level = None
+    if name == "level-edit":
+        level = parse_int(request.POST.get("position"), minimum=1) or 0
     try:
         outcome = operation(pk, key, request.user, request.POST)
     except RuleError as error:
         if name in ("close", "cancel"):
             # Their own pages already say why; the board shows the current state.
             return _hx_redirect(reverse("live:board", args=[pk]))
-        return refresh(request, pk, message=str(error))
+        return refresh(request, pk, message=str(error), level=level)
     except GameGone:
         return gone(request, pk)
     if name == "cancel":
         url = reverse("live:index")
         return _hx_redirect(url) if _is_htmx(request) else redirect(url)
-    return refresh(request, pk, outcome=outcome)
+    added = name in ("level-add", "break-add") and not outcome.replayed
+    return refresh(request, pk, outcome=outcome, level=level, focus_new_row=added)
 
 
 @organizer_required

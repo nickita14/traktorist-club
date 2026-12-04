@@ -209,22 +209,92 @@ class TestStructureEditor:
         assert '<option value="1">' not in page.split('name="from"')[1].split("</select>")[0]
         for minutes in (10, 15, 20, 30):
             assert f'value="{minutes}" aria-label="По {minutes} минут"' in page
-        assert 'value="200" aria-label="Малый блайнд нового уровня"' in page
+        assert 'value="200" data-big="add-big" aria-label="Малый блайнд нового уровня"' in page
         assert f'value="http://testserver/tablo/{timer(timed).display_token}/"' in page
 
     def test_current_blinds_open_while_paused(self, org, timed):
         current = org.get(self.url(timed)).text.split('aria-current="step"')[1].split("</li>")[0]
         assert 'name="small"' in current
 
-    def test_edit_answers_with_the_editor(self, org, timed):
+    def test_edit_answers_with_its_row_only(self, org, timed):
+        """The row being typed in is never swapped by its own request: the answer is the row and
+        the toast, both out of band, and the row's form swaps nothing (live.js holds the row back
+        while focus is in it)."""
         response = act(
-            org, timed, "level-edit", target="blinds", position=5, minutes=25, small=200,
-            big=400, ante=50,
+            org, timed, "level-edit", target="", position=5, minutes=25, small=200, big=400,
         )  # fmt: skip
 
-        assert '<section id="blinds"' in response.text
-        assert "Таймер: уровень 4 · 200 / 400, анте 50, 25 мин" in response.text
+        assert '<section id="blinds"' not in response.text
+        assert response.text.count("<li ") == 1
+        assert '<li id="level-5" class="blinds-row" hx-swap-oob="true">' in response.text
+        assert '<div id="toast" hx-swap-oob="true">' in response.text
+        assert "Таймер: уровень 4 · 200 / 400, анте 25, 25 мин" in response.text  # its own ante
         assert 'id="minutes-5" class="live-input live-input-xs" type="number"' in response.text
+
+    def test_refused_edit_answers_with_the_stored_row(self, org, timed):
+        response = act(org, timed, "level-edit", target="", position=5, minutes=25, small=500,
+                       big=400)  # fmt: skip
+
+        assert "toast-warn" in response.text
+        # Why, on the row too: live.js marks a row it keeps as typed (focus back in it).
+        reason = "Блайнды: малый от 1 и не больше большого."
+        assert (
+            f'<li id="level-5" class="blinds-row" hx-swap-oob="true" data-save-refused="{reason}">'
+        ) in response.text
+        assert 'name="small" value="150"' in response.text  # what is stored, not what was typed
+
+    def test_saved_row_is_not_marked_refused(self, org, timed):
+        response = act(org, timed, "level-edit", target="", position=5, minutes=25, small=200,
+                       big=400)  # fmt: skip
+        assert "data-save-refused" not in response.text
+
+    def test_rows_save_on_leaving_and_swap_nothing(self, org, timed):
+        """The regression of the caret jump: no row may save on "change" and swap the editor."""
+        page = org.get(self.url(timed)).text
+        editor = page.split('<ol class="blinds-list">')[1].split("</ol>")[0]
+
+        assert 'hx-trigger="change"' not in page
+        forms = editor.count("<form ")
+        assert forms == 7  # every row: nothing has been played
+        assert editor.count('data-level-form hx-post="') == forms
+        assert editor.count('hx-trigger="level-save" hx-swap="none" novalidate>') == forms
+        assert "hx-target" not in editor
+        assert "autofocus" not in page
+        for position in range(1, 8):
+            assert f'<li id="level-{position}" ' in editor
+        assert 'name="small" value="25" data-big="big-1"' in editor
+        assert editor.count('enterkeyhint="next"') == editor.count('inputmode="numeric"')
+
+    def test_no_ante_in_the_editor(self, org, timed):
+        page = org.get(self.url(timed)).text
+        assert "Анте" not in page
+        assert 'name="ante"' not in page
+        assert "<span></span><span>Мал.</span><span>Бол.</span><span>Мин</span>" in page
+
+    def test_edit_keeps_the_levels_ante(self, org, timed):
+        act(org, timed, "level-edit", target="", position=5, minutes=25, small=200, big=400)
+        level = timer(timed).levels.get(position=5)
+        assert (level.small_blind, level.big_blind, level.ante) == (200, 400, 25)
+
+    def test_empty_big_blind_is_twice_the_small(self, org, timed):
+        act(org, timed, "level-edit", target="", position=5, minutes=25, small=150, big="")
+        level = timer(timed).levels.get(position=5)
+        assert (level.small_blind, level.big_blind) == (150, 300)
+
+        act(org, timed, "level-add", target="blinds", small=400, big=" ", minutes=15)
+        level = timer(timed).levels.order_by("position").last()
+        assert (level.small_blind, level.big_blind, level.ante) == (400, 800, 0)
+
+    def test_added_row_is_marked_for_focus(self, org, timed):
+        response = act(org, timed, "level-add", target="blinds", small=300, big=600, minutes=15)
+        assert response.text.count("data-focus-new") == 1
+        new_row = response.text.split('<li id="level-8" ')[1].split("</li>")[0]
+        assert "data-focus-new" in new_row
+
+        response = act(org, timed, "break-add", target="blinds", label="Перекус", minutes=20)
+        new_row = response.text.split('<li id="level-9" ')[1].split("</li>")[0]
+        assert "data-focus-new" in new_row
+        assert "data-focus-new" not in org.get(self.url(timed)).text
 
     def test_break_minutes_only(self, org, timed):
         act(org, timed, "level-edit", target="blinds", position=4, minutes=20)
@@ -239,10 +309,11 @@ class TestStructureEditor:
 
     def test_bulk_and_add(self, org, timed):
         act(org, timed, "bulk-minutes", target="blinds", **{"from": 2, "minutes": 15})
-        act(org, timed, "level-add", target="blinds", small=300, big=600, ante=50, minutes=15)
+        act(org, timed, "level-add", target="blinds", small=300, big=600, minutes=15)
 
         minutes = list(timer(timed).levels.values_list("minutes", flat=True))
         assert minutes == [20, 15, 15, 15, 15, 10, 15, 15]
+        assert timer(timed).levels.get(position=8).ante == 0
 
     def test_bottom_bar_and_tablo_section(self, org, timed):
         page = org.get(self.url(timed)).text
@@ -260,7 +331,7 @@ class TestStructureEditor:
     def test_add_block_joins_its_forms(self, org, timed):
         page = org.get(self.url(timed)).text
         block = page.split('<h2 class="live-heading">Добавить</h2>')[1].split("<h2")[0]
-        assert block.count('form="add-level"') == 5  # four inputs and the button
+        assert block.count('form="add-level"') == 4  # three inputs (no ante) and the button
         assert block.count('form="add-break"') == 3  # name, minutes and the button
         assert '<button type="submit" form="add-level" class="btn">+ Уровень</button>' in block
 
