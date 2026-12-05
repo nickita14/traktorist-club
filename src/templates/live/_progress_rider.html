@@ -1,0 +1,13 @@
+{# The rider at the head of a progress bar on the display (live/tablo.html): its front follows the bar's fill edge (assets/js/tablo.js sets --progress on the track), its wheels on the bar's top edge. The club's tractor by default; the theme's progress icon (live.ThemeProgressIcon) replaces it once loaded, and the tractor comes back if the image fails. Decoration only: the bar carries the value. #}
+<span class="tablo-progress-rider" data-progress-rider aria-hidden="true">
+  <svg class="tablo-tractor" data-progress-tractor viewBox="0 0 58 40" focusable="false">
+    <path class="tablo-tractor-body" d="M8 1h19v3h-2v10h29v9h-2v2H27v-2H8z"/>
+    <rect class="tablo-tractor-body" x="43" y="6" width="3" height="9"/>
+    <circle class="tablo-tractor-body" cx="16" cy="27" r="13"/>
+    <circle class="tablo-tractor-body" cx="50" cy="33" r="7"/>
+    <rect class="tablo-tractor-hole" x="12" y="5" width="10" height="8"/>
+    <circle class="tablo-tractor-hole" cx="16" cy="27" r="4.5"/>
+    <circle class="tablo-tractor-hole" cx="50" cy="33" r="2.5"/>
+  </svg>
+  <img class="tablo-progress-icon" data-progress-icon alt="" hidden>
+</span>

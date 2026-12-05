@@ -2004,12 +2004,60 @@
     display: none;
   }
 
+  /* The bar and its rider (live/_progress_rider.html): the track holds the margins and leaves
+     room above the bar for the rider, whose wheels stand on the bar's top edge and whose front
+     follows the fill edge (tablo.js sets --progress, 0 to 1, in the frame that sets the bar). It
+     never covers the bar: paper on the paper fill would vanish. Clamped to the bar's ends. */
+  .tablo-progress-track {
+    --bar-h: clamp(12px, 2.4vh, 28px);
+    --rider-h: calc(var(--bar-h) * 1.6);
+    --rider-w: calc(var(--rider-h) * 58 / 40);
+    position: relative;
+    margin-block: 0.4vw 1.5vw;
+    padding-top: var(--rider-h);
+  }
+
+  .tablo-progress-rider {
+    position: absolute;
+    top: 0;
+    left: clamp(0px, calc(var(--progress, 0) * 100% - var(--rider-w)), calc(100% - var(--rider-w)));
+    width: var(--rider-w);
+    height: var(--rider-h);
+  }
+
+  .tablo-progress-rider > :is(svg, img) {
+    display: block;
+    width: 100%;
+    height: 100%;
+    transform-origin: 50% 100%;
+  }
+
+  .tablo-progress-rider > [hidden] {
+    display: none;
+  }
+
+  .tablo-tractor-body {
+    fill: var(--tablo-fill);
+  }
+
+  /* The cut-outs take the surface behind the rider: felt, red in the last minute, ink on the
+     break screen. */
+  .tablo-tractor-hole {
+    fill: var(--tablo-bg);
+  }
+
+  /* A theme's own image keeps its proportions, standing on the bar at the fill edge. */
+  .tablo-progress-icon {
+    object-fit: contain;
+    object-position: right bottom;
+  }
+
   /* The level's time, thick enough to read across the room; square ends. */
   .tablo-progress {
     display: block;
     width: 100%;
-    height: clamp(12px, 2.4vh, 28px);
-    margin-block: 1vw 1.5vw;
+    height: var(--bar-h, clamp(12px, 2.4vh, 28px));
+    margin: 0;
     border: 0;
     border-radius: 0;
     appearance: none;
@@ -3491,7 +3539,8 @@
   }
 
   /* The break's own bar under its clock: paper on felt-rule whatever the theme's accent. */
-  .tablo-break-screen-progress {
+  .tablo-break-screen-track {
+    --tablo-bg: var(--ink);
     --tablo-track: var(--felt-rule);
     --tablo-fill: var(--paper);
     margin-block: 2vh 3vh;
@@ -3594,8 +3643,8 @@
     font-size: calc(24 * var(--break-px));
   }
 
-  .tablo-break-screen-split .tablo-break-screen-progress {
-    height: calc(18 * var(--break-px));
+  .tablo-break-screen-split .tablo-break-screen-track {
+    --bar-h: calc(18 * var(--break-px));
     margin-block: calc(16 * var(--break-px)) calc(20 * var(--break-px));
   }
 
@@ -3731,6 +3780,11 @@
     .tablo-break-screen.is-entering .tablo-tip-text {
       animation: tablo-overlay-in 0.4s ease-out both;
     }
+
+    /* The rider bobs while the clock runs; paused or finished it stands still. */
+    .tablo-is-running .tablo-progress-rider > :is(svg, img) {
+      animation: tablo-rider-bob 1.6s ease-in-out infinite;
+    }
   }
 }
 
@@ -3766,6 +3820,16 @@
   to {
     opacity: 1;
     transform: scaleY(1);
+  }
+}
+
+@keyframes tablo-rider-bob {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-1.5px) rotate(-1.5deg);
   }
 }
 

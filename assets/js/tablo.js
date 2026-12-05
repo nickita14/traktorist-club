@@ -21,7 +21,11 @@
  *   (its "Смена уровня" button plays the level sound). The Screen Wake Lock where supported.
  * - The last minute of a level (BlindClock lastMinute, live.clock.Clock.last_minute) puts
  *   tablo-last-minute on <body>: the board turns red. The progress bars (the board's and the
- *   break screen's) are set in the same frame from the same clock.
+ *   break screen's) are set in the same frame from the same clock, and so is each bar's rider
+ *   (live/_progress_rider.html: --progress on its track puts the rider's front at the fill
+ *   edge). tablo-is-running on <body> while the clock runs lets the rider bob (CSS, not under
+ *   reduced motion). The rider is the club's tractor, or the theme's progress_icon once it loads;
+ *   an icon that fails to load brings the tractor back.
  * - Theme nights (live.themes): each sync passes the last action seen (data-event-cursor, the
  *   latest one when the page was rendered, so nothing is replayed) and gets the table events
  *   since and the theme. Events play one after another in the overlay, each for its seconds; a
@@ -102,6 +106,7 @@
     body.classList.toggle("tablo-is-paused", clock.paused);
     body.classList.toggle("tablo-is-break", row.isBreak);
     body.classList.toggle("tablo-last-minute", clock.lastMinute);
+    body.classList.toggle("tablo-is-running", !clock.paused && !clock.finished);
     show("paused-stamp", clock.paused);
     show("finished", clock.finished);
 
@@ -168,6 +173,17 @@
     const duration = clock.current.duration / 1000;
     bar.max = duration;
     bar.value = Math.min(Math.max(duration - clock.remaining / 1000, 0), duration);
+    ride(bar);
+  }
+
+  // The rider's front at the bar's fill edge: --progress (0 to 1) on the bar's track.
+  function ride(bar) {
+    const track = bar.closest("[data-progress-track]");
+    if (!track) {
+      return;
+    }
+    const ratio = bar.max > 0 ? Math.min(Math.max(bar.value / bar.max, 0), 1) : 0;
+    track.style.setProperty("--progress", String(ratio));
   }
 
   // Theme nights.
@@ -415,6 +431,39 @@
     }
     loadSound(theme.level_sound);
     breakArt();
+    progressIcon();
+  }
+
+  // The theme's progress icon rides the bars instead of the tractor. Its URL is its hash, so a
+  // failed one stays failed (iconFailed) until the theme names another; then the tractor shows.
+  let iconFailed = "";
+
+  function progressIcon() {
+    const url = theme?.progress_icon || "";
+    const own = Boolean(url) && iconFailed !== url;
+    for (const icon of document.querySelectorAll("[data-progress-icon]")) {
+      if (url && icon.getAttribute("src") !== url) {
+        icon.src = url;
+      } else if (!url && icon.hasAttribute("src")) {
+        icon.removeAttribute("src");
+      }
+      icon.hidden = !own;
+      const tractor = icon.parentElement.querySelector("[data-progress-tractor]");
+      tractor?.toggleAttribute("hidden", own); // an SVG element has no hidden property
+    }
+  }
+
+  function watchIcons() {
+    for (const icon of document.querySelectorAll("[data-progress-icon]")) {
+      icon.addEventListener("error", () => {
+        const url = icon.getAttribute("src") || "";
+        if (!url) {
+          return;
+        }
+        iconFailed = url;
+        progressIcon();
+      });
+    }
   }
 
   // The theme's accent and cover on the break screen. The cover is loaded as soon as the theme
@@ -657,6 +706,7 @@
     }
     stopBreakMusic();
     body.classList.remove("tablo-last-minute");
+    body.classList.remove("tablo-is-running");
     text("level-line", message);
     text("clock", "--:--");
     answered();
@@ -874,6 +924,10 @@
   });
 
   watchCover();
+  watchIcons();
+  for (const bar of document.querySelectorAll("[data-progress-track] progress")) {
+    ride(bar); // the first frame, as the server rendered the bars
+  }
   keepAwake();
   sync();
   setInterval(render, 250);
