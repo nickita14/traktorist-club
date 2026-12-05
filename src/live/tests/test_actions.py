@@ -219,6 +219,14 @@ class TestEliminate:
         game, (alpha, *_) = tour
         undo_restores_exactly(alpha, lambda: actions.eliminate(game.pk, key(), None, alpha.pk))
 
+    def test_last_bust_without_a_timer_pauses_nothing(self, tour):
+        game, (alpha, bravo, _) = tour
+        actions.eliminate(game.pk, key(), None, alpha.pk)
+        action = actions.eliminate(game.pk, key(), None, bravo.pk).action
+        assert action.summary == "Выбыл: Браво"
+        assert set(action.before) == set(actions.SNAPSHOT_FIELDS)
+        assert actions.undo(action.pk, None).note is None
+
     def test_restore_and_its_undo(self, tour):
         game, (alpha, bravo, _) = tour
         actions.eliminate(game.pk, key(), None, alpha.pk)

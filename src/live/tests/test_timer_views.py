@@ -189,6 +189,45 @@ class TestBoardActions:
         assert timer(timed).position == 5
 
 
+class TestWinnerPause:
+    """The bust that leaves one player stops the clock; the toast and the strip say so."""
+
+    def test_last_bust_pauses_the_clock(self, org, timed, frozen):
+        alpha, bravo, _ = timed.results.order_by("pk")
+        act(org, timed, "timer-run")
+        frozen.advance(minutes=3)
+        act(org, timed, "eliminate", result=alpha.pk)
+        assert "Пауза" in board(org, timed)
+
+        response = act(org, timed, "eliminate", result=bravo.pk, place=2)
+
+        label = bravo.player.label
+        assert f"Выбыл: {label}. Таймер на паузе: победитель определён." in response.text
+        assert '<span class="text-accent">пауза</span>' in response.text
+        assert ">Пуск<" in response.text
+        assert '<span class="font-num" data-clock>17:00</span>' in response.text
+        data = org.get(reverse("live:tablo_state", args=[timed.pk])).json()
+        assert data["paused"] == round(frozen.now.timestamp() * 1000)
+        assert data["players"] == 1
+
+    def test_undo_says_the_clock_stays_paused(self, org, timed, frozen):
+        alpha, bravo, _ = timed.results.order_by("pk")
+        act(org, timed, "timer-run")
+        act(org, timed, "eliminate", result=alpha.pk)
+        act(org, timed, "eliminate", result=bravo.pk)
+        bust = LiveAction.objects.filter(kind=ActionKind.ELIMINATE).latest("pk")
+        frozen.advance(minutes=1)
+
+        response = org.post(
+            reverse("live:undo", args=[timed.pk, bust.pk]),
+            headers={"HX-Request": "true", "HX-Target": "board"},
+        )
+
+        assert "Игрока вернули. Таймер на паузе: запустите его." in response.text
+        assert ">Пуск<" in response.text
+        assert timer(timed).paused_at is not None
+
+
 class TestStructureEditor:
     def url(self, game):
         return reverse("live:blinds", args=[game.pk])
