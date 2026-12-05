@@ -15,9 +15,10 @@
  * - Sound only after the first tap (browsers block it until a gesture): a short beep a minute
  *   before a level ends, and at the level change (or when the last level runs out) the level
  *   sound: the theme's level_sound file when it names one, played once to its end and never
- *   stopped by an overlay, else gong(), synthesized with Web Audio (no file). Nothing plays while
- *   paused, nor on the preview's scene switches (its "Смена уровня" button plays the level
- *   sound). The Screen Wake Lock where supported.
+ *   stopped by an overlay, else gong(), synthesized with Web Audio (no file); the gong also
+ *   plays when that file fails or is not ready within LEVEL_SOUND_WAIT_MS. Nothing plays while
+ *   paused (a pause cancels a level sound still loading), nor on the preview's scene switches
+ *   (its "Смена уровня" button plays the level sound). The Screen Wake Lock where supported.
  * - The last minute of a level (BlindClock lastMinute, live.clock.Clock.last_minute) puts
  *   tablo-last-minute on <body>: the board turns red. The progress bars (the board's and the
  *   break screen's) are set in the same frame from the same clock.
@@ -284,37 +285,66 @@
     playNext();
   }
 
-  // Sounds: fetched once per URL (same origin: connect-src 'self'), decoded on first play.
+  // Sounds: fetched once per URL (same origin: connect-src 'self'), decoded on first play. A
+  // fetch or decode that fails marks its entry failed: the preload (setTheme, on every sync)
+  // leaves it alone, so a broken URL is not fetched every second, and the next play evicts it
+  // and fetches again.
   const soundCache = new Map();
 
-  function loadSound(url) {
-    if (!url || soundCache.has(url)) {
+  function loadSound(url, retry = false) {
+    if (!url) {
       return;
     }
-    const bytes = fetch(url, { credentials: "same-origin" })
+    const cached = soundCache.get(url);
+    if (cached && !(retry && cached.failed)) {
+      return;
+    }
+    const entry = { bytes: null, decoded: null, failed: false };
+    entry.bytes = fetch(url, { credentials: "same-origin" })
       .then((response) => (response.ok ? response.arrayBuffer() : null))
-      .catch(() => null);
-    soundCache.set(url, { bytes, decoded: null });
+      .catch(() => null)
+      .then((bytes) => {
+        entry.failed = !bytes;
+        return bytes;
+      });
+    soundCache.set(url, entry);
   }
+
+  // How long a level change waits for the theme's level sound before the gong plays instead.
+  const LEVEL_SOUND_WAIT_MS = 1500;
 
   // Starts a sound (looped or once) and returns its handle for stopSound, or null without
   // sound. The file may still be loading: a handle stopped before it is ready never plays.
-  function startSound(url, loop = false) {
+  // With a fallback (the level sound's gong), a file that fails, or is not ready within
+  // LEVEL_SOUND_WAIT_MS, plays the fallback instead, unless the handle was stopped first.
+  function startSound(url, { loop = false, fallback = null } = {}) {
     if (!url || !audio || audio.state !== "running") {
       return null;
     }
-    const handle = { source: null, gain: null, stopped: false };
-    loadSound(url);
+    const handle = { source: null, gain: null, stopped: false, timer: null };
+    loadSound(url, true);
     const entry = soundCache.get(url);
+    const failed = () => {
+      clearTimeout(handle.timer);
+      if (fallback && !handle.stopped) {
+        handle.stopped = true;
+        fallback();
+      }
+    };
+    if (fallback) {
+      handle.timer = setTimeout(failed, LEVEL_SOUND_WAIT_MS);
+    }
     (async () => {
       try {
         const bytes = await entry.bytes;
         if (!bytes) {
+          failed();
           return;
         }
         if (!entry.decoded) {
           entry.decoded = await audio.decodeAudioData(bytes.slice(0));
         }
+        clearTimeout(handle.timer);
         if (handle.stopped) {
           return;
         }
@@ -325,7 +355,9 @@
         handle.source.connect(handle.gain).connect(audio.destination);
         handle.source.start();
       } catch {
-        // A file the browser cannot play: the overlay is enough.
+        // A file the browser cannot play: the overlay is enough (the level change: the gong).
+        entry.failed = true;
+        failed();
       }
     })();
     return handle;
@@ -337,6 +369,7 @@
       return;
     }
     handle.stopped = true;
+    clearTimeout(handle.timer);
     if (!handle.source) {
       return;
     }
@@ -364,7 +397,7 @@
       return;
     }
     stopBreakMusic();
-    const handle = wanted ? startSound(shown.sound, true) : null;
+    const handle = wanted ? startSound(shown.sound, { loop: true }) : null;
     if (handle) {
       breakSound = { key: wanted, handle }; // without sound yet: tried again next frame
     }
@@ -560,19 +593,28 @@
     strike.start(start);
   }
 
-  // The theme's level sound (a URL, once to its end) or the built-in gong.
+  // The theme's level sound (a URL, once to its end) or the built-in gong, also when the file
+  // fails or is not ready in time. Its handle is kept: a pause cancels it (sounds()).
+  let levelHandle = null;
+
   function levelSound() {
+    stopSound(levelHandle);
     const url = theme?.level_sound || null;
-    if (url) {
-      startSound(url);
-    } else {
+    levelHandle = url ? startSound(url, { fallback: gong }) : null;
+    if (!url) {
       gong();
     }
   }
 
-  // The preview's scene switches move its sample board: there only the buttons make sound.
+  // The preview's scene switches move its sample board: there only the buttons make sound. A
+  // pause cancels the level sound, so one still loading never starts on a paused clock.
   function sounds(clock) {
-    if (!rendered || clock.paused || preview) {
+    if (!rendered || preview) {
+      return;
+    }
+    if (clock.paused) {
+      stopSound(levelHandle);
+      levelHandle = null;
       return;
     }
     const changed = clock.current.position !== rendered.position;

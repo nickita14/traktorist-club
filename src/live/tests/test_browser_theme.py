@@ -853,3 +853,80 @@ def test_preview_plays_the_level_sound(browser, live_server, admin_user, client)
         assert_clean(page)
     finally:
         context.close()
+
+
+def sound_context(browser, live_server, client, admin_user=None):
+    """A laptop context recording buffer sources and oscillators, signed in when given a user."""
+    context = browser.new_context(**LAPTOP)
+    if admin_user is not None:
+        client.force_login(admin_user)
+        session = client.cookies["sessionid"].value
+        context.add_cookies([{"name": "sessionid", "value": session, "url": live_server.url}])
+    context.add_init_script(COLLECT_CSP_VIOLATIONS)
+    context.add_init_script(RECORD_SOUNDS)
+    context.add_init_script(RECORD_OSCILLATORS)
+    return context
+
+
+def test_failed_level_sound_falls_back_to_the_gong_and_retries(browser, live_server, client):
+    sound = themes.store_sound("level.wav", wav(0.5), "audio/wav")
+    Theme.objects.create(name="Проверочная", is_active=True, level_sound=sound)
+    game, _ = table()
+    running(game, left_seconds=3)
+    context = sound_context(browser, live_server, client)
+    page = context.new_page()
+    fetches = []
+
+    def broken(route):
+        fetches.append(route.request.url)
+        route.fulfill(status=500, body="")
+
+    page.route(f"**{themes.sound_url(sound)}", broken)
+    try:
+        page.goto(live_server.url + tablo_url(game))
+        page.mouse.click(5, 5)  # sound on
+        line = page.locator("[data-level-line]")
+        expect(line).to_contain_text("Уровень 2", timeout=5000)
+        until(page, "window.oscillators.length >= 7", timeout=3000)  # the gong instead
+        assert sounds(page) == []
+        tried = len(fetches)
+        assert tried >= 2  # the preload, then the level change tried again
+
+        page.wait_for_timeout(2500)  # syncs preload the theme: a failed file is not refetched
+        assert len(fetches) == tried
+
+        gongs = page.evaluate("window.oscillators.length")
+        running(game, left_seconds=2, position=2)
+        expect(line).not_to_contain_text("Уровень 2", timeout=5000)
+        until(page, f"window.oscillators.length >= {gongs + 7}", timeout=3000)
+        assert len(fetches) == tried + 1  # the next level change fetched it again
+        assert_clean(page)
+    finally:
+        context.close()
+
+
+def test_pause_cancels_a_level_sound_still_loading(browser, live_server, client, admin_user):
+    sound = themes.store_sound("level.wav", wav(0.5), "audio/wav")
+    Theme.objects.create(name="Проверочная", is_active=True, level_sound=sound)
+    game, _ = table()
+    running(game, left_seconds=3)
+    context = sound_context(browser, live_server, client, admin_user)
+    page = context.new_page()
+    held = []
+    page.route(f"**{themes.sound_url(sound)}", lambda route: held.append(route))
+    try:
+        page.goto(live_server.url + reverse("live:tablo", args=[game.pk]))
+        page.mouse.click(5, 5)  # sound on
+        expect(page.locator("[data-level-line]")).to_contain_text("Уровень 2", timeout=5000)
+        page.locator('[data-act="toggle"]').click()  # pause while the file is still loading
+        expect(page.locator("[data-paused-stamp]")).to_be_visible(timeout=3000)
+        assert held  # the file never arrived
+
+        for route in held:
+            route.continue_()
+        page.wait_for_timeout(2500)  # past the wait for the file: no gong either
+        assert sounds(page) == []
+        assert page.evaluate("window.oscillators.length") == 0
+        assert_clean(page)
+    finally:
+        context.close()
