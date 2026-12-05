@@ -182,10 +182,11 @@ def board_context(game: Game, query: str = "") -> dict:
     totals = stats.live_totals(game)
     # The lineup and the collection show no timer: it waits for "Пуск" after the start.
     timer = None if pre_game else game_timer(game)
+    cash = game.season.kind == SeasonKind.CASH
     context = {
         "game": game,
         "season": game.season,
-        "cash": game.season.kind == SeasonKind.CASH,
+        "cash": cash,
         "entry": actions.entry_amount(game.season),
         "timer": timer,
         "clock": timer_clock(timer, now),
@@ -207,6 +208,9 @@ def board_context(game: Game, query: str = "") -> dict:
         "poll_seconds": settings.LIVE_POLL_SECONDS,
         # The cash rate for one step: "шаг 50 = 5 000 фишек".
         "step_chips": game.season.cash_step * game.season.chips_per_lei,
+        # The theme the display plays (one query, tournaments only): polled with the board, so
+        # a theme switched on in the admin shows up here.
+        "theme_line": None if cash else themes.effective_theme_label(),
     }
     if pre_game:
         context |= pre_game_context(game, results, totals, query)
@@ -537,6 +541,8 @@ def blinds(request, pk: int):
     context = blinds_context(request, game)
     if _is_htmx(request) and request.headers.get("HX-Target") == "blinds":
         return render(request, "live/_blinds.html", context)
+    # The theme line sits outside the polled editor: the full page only (one query).
+    context["theme_line"] = themes.effective_theme_label()
     return render(request, "live/blinds.html", context)
 
 
@@ -571,7 +577,7 @@ def display_state(
         state |= {
             "cursor": cursor,
             "events": [event.as_json() for event in events],
-            "theme": themes.theme_payload(themes.active_theme()),
+            "theme": themes.theme_payload(themes.effective_theme()),
         }
     return state
 

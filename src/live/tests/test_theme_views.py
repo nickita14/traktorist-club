@@ -5,13 +5,17 @@ import hashlib
 
 import pytest
 from django.conf import settings
+from django.contrib.admin import site as admin_site
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from club.models import SeasonKind
 from club.tests.factories import make_structure
 from live import actions, themes
+from live.admin import ThemeSoundAdmin
 from live.models import (
     BlindTimer,
     EventKind,
@@ -123,6 +127,36 @@ class TestState:
         cursor = latest(game)
         with django_assert_num_queries(6):
             client.get(url, {"after": cursor})
+
+    def test_default_theme_costs_the_same(self, client, timed, django_assert_num_queries):
+        game, results = timed
+        cursor = latest(game)
+        gong = themes.store_sound("gong.ogg", OGG, "audio/ogg")
+        Theme.objects.create(name="Обычная", is_default=True, level_sound=gong)
+        for result in results[:2]:
+            actions.eliminate(game.pk, key(), None, result.pk)
+        url = public(game)
+        with django_assert_num_queries(7) as queries:
+            data = client.get(url, {"after": cursor}).json()
+        assert data["theme"]["name"] == "Обычная"
+        assert data["theme"]["level_sound"] == f"/tablo/sound/{gong.sha256}/"
+        sql = " ".join(query["sql"] for query in queries.captured_queries)
+        assert '"live_themesound"."data"' not in sql
+
+    def test_active_theme_wins_whole(self, client, timed):
+        game, _ = timed
+        gong = themes.store_sound("gong.ogg", OGG, "audio/ogg")
+        Theme.objects.create(name="Обычная", is_default=True, level_sound=gong)
+        Theme.objects.create(name="Вечер", is_active=True)
+        data = client.get(public(game), {"after": latest(game)}).json()
+        assert data["theme"]["name"] == "Вечер"
+        assert data["theme"]["level_sound"] is None
+
+    def test_no_theme_has_no_level_sound(self, client, timed):
+        game, _ = timed
+        data = client.get(public(game), {"after": latest(game)}).json()
+        assert data["theme"]["name"] == ""
+        assert data["theme"]["level_sound"] is None
 
     def test_cover_costs_no_query_and_no_bytes(self, client, timed, django_assert_num_queries):
         game, results = timed
@@ -267,6 +301,12 @@ class TestPreview:
         data = org.get(self.url(theme, "live:theme_preview_state"), {"scene": "break"}).json()
         assert data["theme"]["accent"] == "#f2ede3"
         assert data["theme"]["cover"] == f"/tablo/cover/{cover.sha256}/"
+
+    def test_state_carries_the_level_sound(self, org, db):
+        gong = themes.store_sound("gong.ogg", OGG, "audio/ogg")
+        theme = Theme.objects.create(name="Вечер", level_sound=gong)
+        data = org.get(self.url(theme, "live:theme_preview_state")).json()
+        assert data["theme"]["level_sound"] == f"/tablo/sound/{gong.sha256}/"
 
     def test_writes_nothing(self, org, db):
         theme = Theme.objects.create(name="Вечер")
@@ -469,4 +509,104 @@ class TestAdmin:
         Theme.objects.create(name="Вечер")
         themes.store_sound("a.ogg", OGG, "audio/ogg")
         assert org.get(reverse("admin:live_theme_changelist")).status_code == 200
+        assert org.get(reverse("admin:live_themesound_changelist")).status_code == 200
+
+    def test_default_and_level_sound(self, org):
+        gong = themes.store_sound("gong.ogg", OGG, "audio/ogg")
+        old = Theme.objects.create(name="Старая", is_default=True)
+        data = self.form(is_default="on", level_sound=str(gong.pk))
+        del data["is_active"]
+        response = org.post(reverse("admin:live_theme_add"), data)
+
+        assert response.status_code == 302, response.text
+        theme = Theme.objects.get(name="Вечер")
+        assert (theme.is_active, theme.is_default, theme.level_sound) == (False, True, gong)
+        old.refresh_from_db()
+        assert not old.is_default
+
+    def test_level_sound_select_and_player(self, org):
+        gong = themes.store_sound("gong.ogg", OGG, "audio/ogg")
+        theme = Theme.objects.create(name="Вечер", level_sound=gong)
+        page = org.get(reverse("admin:live_theme_change", args=[theme.pk])).text
+
+        assert 'name="level_sound"' in page
+        assert 'data-sound-select="level"' in page
+        # Event rows (here the empty row "Добавить" copies) find their player in the row.
+        assert 'events-__prefix__-sound" data-sound-select=""' in page
+        assert f'data-sound-player="level" src="/tablo/sound/{gong.sha256}/"' in page
+        assert "встроенного гонга" in page  # the help text
+
+        add = org.get(reverse("admin:live_theme_add")).text
+        assert 'data-sound-player="level" aria-label="Прослушать" hidden' in add
+        assert "Звуки тематики" not in add
+
+    def test_level_sound_choices_skip_the_bytes(self, org):
+        themes.store_sound("gong.ogg", OGG, "audio/ogg")
+        theme = Theme.objects.create(name="Вечер")
+        with CaptureQueriesContext(connection) as queries:
+            org.get(reverse("admin:live_theme_change", args=[theme.pk]))
+        sounds = [
+            query["sql"]
+            for query in queries.captured_queries
+            if 'FROM "live_themesound"' in query["sql"]
+        ]
+        assert sounds
+        assert not any('"live_themesound"."data"' in sql for sql in sounds)
+
+    @pytest.mark.parametrize(
+        ("winner", "text"),
+        [
+            (None, "Победитель: не задан · победитель без звука"),
+            ({"enabled": True}, "Победитель: не задан · победитель без звука"),
+            ({"enabled": False}, "Победитель: событие выключено"),
+            ({"enabled": True, "sound": True}, "Победитель: Фанфары"),
+            ({"enabled": False, "sound": True}, "Победитель: событие выключено"),
+        ],
+    )
+    def test_sound_slots(self, org, winner, text):
+        theme = Theme.objects.create(name="Вечер")
+        if winner is not None:
+            sound = None
+            if winner.pop("sound", False):
+                sound = themes.store_sound("Фанфары", WAV, "audio/wav")
+            ThemeEvent.objects.create(
+                theme=theme, kind=EventKind.WINNER, caption="{name}", sound=sound, **winner
+            )
+        change = org.get(reverse("admin:live_theme_change", args=[theme.pk])).text
+        listed = org.get(reverse("admin:live_theme_changelist")).text
+        for page in (change, listed):
+            assert text in page
+            assert "Смена уровня: не задан · играет встроенный гонг" in page
+        assert "Звуки тематики" in change
+
+    def test_level_slot_named(self, org):
+        gong = themes.store_sound("Гонг", OGG, "audio/ogg")
+        theme = Theme.objects.create(name="Вечер", level_sound=gong)
+        page = org.get(reverse("admin:live_theme_change", args=[theme.pk])).text
+        assert "Смена уровня: Гонг" in page
+
+    def test_theme_list_queries_do_not_grow(self, org):
+        def count():
+            with CaptureQueriesContext(connection) as queries:
+                assert org.get(reverse("admin:live_theme_changelist")).status_code == 200
+            return len(queries)
+
+        gong = themes.store_sound("Гонг", OGG, "audio/ogg")
+        first = Theme.objects.create(name="Первая", level_sound=gong)
+        ThemeEvent.objects.create(theme=first, kind=EventKind.WINNER, sound=gong)
+        one = count()
+        for name in ("Вторая", "Третья"):
+            theme = Theme.objects.create(name=name, level_sound=gong)
+            ThemeEvent.objects.create(theme=theme, kind=EventKind.WINNER, sound=gong)
+        assert count() == one
+
+    def test_sound_uses_count_the_level_slot(self, org):
+        gong = themes.store_sound("Гонг", OGG, "audio/ogg")
+        first = Theme.objects.create(name="Первая", level_sound=gong)
+        Theme.objects.create(name="Вторая", level_sound=gong)
+        ThemeEvent.objects.create(theme=first, kind=EventKind.WINNER, sound=gong)
+        ThemeEvent.objects.create(theme=first, kind=EventKind.BUST, sound=gong)
+
+        sound = ThemeSoundAdmin(ThemeSound, admin_site).get_queryset(None).get()
+        assert sound.uses == 4
         assert org.get(reverse("admin:live_themesound_changelist")).status_code == 200

@@ -13,7 +13,7 @@
   <script src="{% static 'js/tablo.js' %}" defer></script>
 </head>
 {% with row=clock.current next=clock.next_level pause=clock.next_break %}
-<body class="tablo{% if clock.paused %} tablo-is-paused{% endif %}{% if row.is_break %} tablo-is-break{% endif %}{% if preview %} tablo-is-preview{% endif %}"
+<body class="tablo{% if clock.paused %} tablo-is-paused{% endif %}{% if row.is_break %} tablo-is-break{% endif %}{% if clock.last_minute %} tablo-last-minute{% endif %}{% if preview %} tablo-is-preview{% endif %}"
       data-state-url="{{ state_url }}" data-sync-seconds="{{ sync_seconds }}" data-event-cursor="{{ event_cursor }}" data-tip-seconds="{{ tip_seconds }}"{% if preview %} data-preview{% endif %}
       {% if controls %}data-act-url="{% url 'live:tablo_act' game.pk 'NAME' %}" data-csrf="{{ csrf_token }}"{% endif %}>
   <header class="tablo-head">
@@ -35,12 +35,10 @@
         <div class="tablo-now">
           <span class="tablo-label">Блайнды</span>
           <span class="tablo-now-value font-num num-run" data-blinds-now>{% if not row.is_break %}{{ row.small_blind|money }} / {{ row.big_blind|money }}{% endif %}</span>
-          <span class="tablo-ante" data-ante-now{% if not row.ante %} hidden{% endif %}>анте <span class="font-num num-run" data-ante-now-value>{{ row.ante|money }}</span></span>
         </div>
         <div class="tablo-next" data-next{% if not next %} hidden{% endif %}>
           <span class="tablo-label">Далее</span>
           <span class="font-num num-run" data-blinds-next>{% if next %}{{ next.small_blind|money }} / {{ next.big_blind|money }}{% endif %}</span>
-          <span data-ante-next{% if not next.ante %} hidden{% endif %}>анте <span class="font-num num-run" data-ante-next-value>{% if next %}{{ next.ante|money }}{% endif %}</span></span>
         </div>
       </div>
       <div class="tablo-blinds tablo-break" data-break{% if not row.is_break %} hidden{% endif %}>
@@ -100,6 +98,7 @@
         <button type="button" class="btn" data-preview-kind="{{ kind }}">{{ label }}</button>
       {% endfor %}
       <button type="button" class="btn" data-preview-kind="break">Перерыв</button>
+      <button type="button" class="btn" data-preview-kind="level">Смена уровня</button>
       <p class="tablo-preview-note" data-preview-note role="status"></p>
     </nav>
   {% endif %}
@@ -119,6 +118,7 @@
         <p class="tablo-break-screen-theme" data-break-screen-theme></p>
         <p class="tablo-break-screen-title" data-break-screen-title></p>
         <p class="tablo-break-screen-clock font-num" data-break-screen-clock></p>
+        <progress class="tablo-progress tablo-break-screen-progress" max="1" value="0" aria-label="Время перерыва" data-break-screen-progress></progress>
         <p class="tablo-break-screen-addon" data-break-screen-addon hidden>Перерыв на аддон</p>
         <p class="tablo-break-screen-next" data-break-screen-next><span data-break-screen-next-label></span><span class="tablo-break-screen-next-blinds" data-break-screen-next-blinds></span></p>
       </div>

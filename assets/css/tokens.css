@@ -29,6 +29,12 @@
   --gold: #f2b630;
   /* Near-white warm tone for surfaces that must stand out from the paper: admin panels, inputs. */
   --surface: #fbf9f5;
+  /* The blind timer display (табло) only: a dark cloth base for a screen in a dim room. Text on
+     it is paper (14.2:1); felt-muted for labels and the next level (7.4:1); felt-rule only for
+     lines and the progress track. */
+  --felt: #16211b;
+  --felt-muted: #a8b0a2;
+  --felt-rule: #34443a;
 
   --font-stack-display: "Ruslan Display", "PT Sans Narrow", "Arial Narrow", sans-serif;
   /* The display's band and headline overlays only. */

@@ -6,7 +6,7 @@ import hashlib
 import pytest
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import connection
+from django.db import IntegrityError, connection, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -138,6 +138,35 @@ class TestActiveTheme:
         assert not first.is_active
         assert list(Theme.objects.filter(is_active=True)) == [second]
 
+    def test_one_default(self, db):
+        first = Theme.objects.create(name="Первая", is_default=True)
+        second = Theme(name="Вторая", is_default=True)
+        second.full_clean()  # the one-default rule is no form error
+        second.save()
+
+        first.refresh_from_db()
+        assert not first.is_default
+        assert list(Theme.objects.filter(is_default=True)) == [second]
+
+    def test_default_and_active_are_separate(self, db):
+        default = Theme.objects.create(name="Обычная", is_default=True)
+        Theme.objects.create(name="Вечер", is_active=True)
+        default.refresh_from_db()
+        assert default.is_default and not default.is_active
+
+    def test_database_keeps_one_default(self, db):
+        Theme.objects.create(name="Первая", is_default=True)
+        second = Theme.objects.create(name="Вторая")
+        with pytest.raises(IntegrityError), transaction.atomic():
+            Theme.objects.filter(pk=second.pk).update(is_default=True)
+
+    def test_deleted_level_sound_leaves_the_theme(self, db):
+        sound = themes.store_sound("gong.ogg", OGG, "audio/ogg")
+        theme = Theme.objects.create(name="Вечер", level_sound=sound)
+        sound.delete()
+        theme.refresh_from_db()
+        assert theme.level_sound is None
+
     def test_tips(self, db):
         theme = Theme(name="Вечер", tips="  первый  \n\n второй\n")
         assert theme.tip_list == ["первый", "второй"]
@@ -266,7 +295,7 @@ class TestAccent:
 class TestPayload:
     def test_defaults_without_a_theme(self, db, django_assert_num_queries):
         with django_assert_num_queries(1):
-            payload = themes.theme_payload(themes.active_theme())
+            payload = themes.theme_payload(themes.effective_theme())
 
         assert payload["name"] == "" and payload["tips"] == []
         assert payload["accent"] == "" and payload["cover"] is None
@@ -296,7 +325,7 @@ class TestPayload:
             sound=sound,
         )
         with django_assert_num_queries(2):
-            payload = themes.theme_payload(themes.active_theme())
+            payload = themes.theme_payload(themes.effective_theme())
 
         assert payload["name"] == "Вечер" and payload["tips"] == ["раз", "два"]
         assert payload["events"]["rebuy"] == {
@@ -313,25 +342,89 @@ class TestPayload:
         theme = Theme.objects.create(name="Вечер", is_active=True, accent="#f2ede3")
         cover = themes.store_cover(theme, JPEG, "image/jpeg")
         with django_assert_num_queries(2):
-            payload = themes.theme_payload(themes.active_theme())
+            payload = themes.theme_payload(themes.effective_theme())
         assert payload["accent"] == "#f2ede3"
         assert payload["cover"] == f"/tablo/cover/{cover.sha256}/"
 
         cover.delete()
-        assert themes.theme_payload(themes.active_theme())["cover"] is None
+        assert themes.theme_payload(themes.effective_theme())["cover"] is None
 
     def test_cover_bytes_are_never_loaded(self, db):
         theme = Theme.objects.create(name="Вечер", is_active=True)
         themes.store_cover(theme, JPEG, "image/jpeg")
         with CaptureQueriesContext(connection) as queries:
-            themes.theme_payload(themes.active_theme())
+            themes.theme_payload(themes.effective_theme())
         sql = " ".join(query["sql"] for query in queries.captured_queries)
         assert '"live_themecover"."sha256"' in sql
         assert '"live_themecover"."data"' not in sql
 
     def test_inactive_theme_is_ignored(self, db):
         Theme.objects.create(name="Вечер")
-        assert themes.active_theme() is None
+        assert themes.effective_theme() is None
+        assert themes.effective_theme_label() is None
+
+    def test_level_sound(self, db, django_assert_num_queries):
+        sound = themes.store_sound("gong.ogg", OGG, "audio/ogg")
+        Theme.objects.create(name="Вечер", is_active=True, level_sound=sound)
+        with django_assert_num_queries(2) as queries:
+            payload = themes.theme_payload(themes.effective_theme())
+        assert payload["level_sound"] == f"/tablo/sound/{sound.sha256}/"
+        sql = " ".join(query["sql"] for query in queries.captured_queries)
+        assert '"live_themesound"."sha256"' in sql
+        assert '"live_themesound"."data"' not in sql
+
+    def test_no_level_sound(self, db):
+        assert themes.theme_payload(None)["level_sound"] is None
+        Theme.objects.create(name="Вечер", is_active=True)
+        assert themes.theme_payload(themes.effective_theme())["level_sound"] is None
+
+
+class TestEffectiveTheme:
+    def test_active_wins_over_default(self, db, django_assert_num_queries):
+        Theme.objects.create(name="Обычная", is_default=True)
+        active = Theme.objects.create(name="Вечер", is_active=True)
+        with django_assert_num_queries(2):
+            assert themes.effective_theme() == active
+        with django_assert_num_queries(1):
+            assert themes.effective_theme_label() == ("Вечер", "активна")
+
+    def test_default_without_an_active_theme(self, db):
+        default = Theme.objects.create(name="Обычная", is_default=True)
+        Theme.objects.create(name="Вечер")
+        assert themes.effective_theme() == default
+        assert themes.effective_theme_label() == ("Обычная", "по умолчанию")
+
+    def test_active_and_default_at_once(self, db):
+        both = Theme.objects.create(name="Вечер", is_active=True, is_default=True)
+        assert themes.effective_theme() == both
+        assert themes.effective_theme_label() == ("Вечер", "активна")
+
+    def test_none(self, db, django_assert_num_queries):
+        with django_assert_num_queries(1):
+            assert themes.effective_theme() is None
+        with django_assert_num_queries(1):
+            assert themes.effective_theme_label() is None
+
+    def test_the_whole_theme_wins(self, db):
+        """An active theme never borrows the default theme's sounds or rows."""
+        gong = themes.store_sound("gong.ogg", OGG, "audio/ogg")
+        fanfare = themes.store_sound("fanfare.wav", WAV, "audio/wav")
+        default = Theme.objects.create(name="Обычная", is_default=True, level_sound=gong)
+        ThemeEvent.objects.create(
+            theme=default, kind=EventKind.WINNER, title="Чемпион", caption="{name}", sound=fanfare
+        )
+        Theme.objects.create(name="Вечер", is_active=True)
+
+        payload = themes.theme_payload(themes.effective_theme())
+        assert payload["name"] == "Вечер"
+        assert payload["level_sound"] is None
+        assert payload["events"]["winner"] == themes.DEFAULTS["winner"]
+
+    def test_default_theme_turns_on_only_what_it_defines(self, db):
+        Theme.objects.create(name="Обычная", is_default=True)
+        payload = themes.theme_payload(themes.effective_theme())
+        assert payload["name"] == "Обычная"
+        assert payload["events"] == themes.theme_payload(None)["events"]
 
 
 class TestKinds:

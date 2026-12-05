@@ -1,19 +1,28 @@
 /*
- * Theme admin, event rows: the "прослушать" player follows the row's sound select, so the
- * organizer hears a sound before saving. Each option carries its URL (live.admin.SoundSelect);
- * a sound just added through the "+" popup has none until the theme is saved, so the player
- * hides. Delegated, so rows added with "Добавить" work too.
+ * Theme admin: a "прослушать" player follows its sound select, so the organizer hears a sound
+ * before saving. Selects are marked data-sound-select (live.admin.SoundSelect): empty on an event
+ * row, whose player is in the same row; otherwise the name of its player elsewhere on the page
+ * (audio[data-sound-player="<name>"], the theme's level sound). Each option carries its URL; a
+ * sound just added through the "+" popup has none until the theme is saved, so the player hides.
+ * Delegated, so rows added with "Добавить" work too.
  */
 (() => {
   "use strict";
 
+  const playerOf = (select) => {
+    const name = select.dataset.soundSelect;
+    if (name) {
+      return document.querySelector(`audio[data-sound-player="${CSS.escape(name)}"]`);
+    }
+    return select.closest("tr, .form-group")?.querySelector("audio[data-sound-player]");
+  };
+
   document.addEventListener("change", (event) => {
     const select = event.target;
-    if (!(select instanceof HTMLSelectElement) || !select.name.endsWith("-sound")) {
+    if (!(select instanceof HTMLSelectElement) || !select.hasAttribute("data-sound-select")) {
       return;
     }
-    const row = select.closest("tr, .form-group");
-    const player = row?.querySelector("audio[data-sound-player]");
+    const player = playerOf(select);
     if (!player) {
       return;
     }
