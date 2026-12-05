@@ -23,6 +23,7 @@ class Migration(migrations.Migration):
             name="is_default",
             field=models.BooleanField(
                 default=False,
+                db_default=False,
                 help_text="Играет, когда ни одна тематика не включена; включённая тематика вечера "
                 "главнее. Такая тематика одна: эта снимет отметку с остальных.",
                 verbose_name="по умолчанию",

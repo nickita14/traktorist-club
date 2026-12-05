@@ -148,6 +148,42 @@ class TestActiveTheme:
         assert not first.is_default
         assert list(Theme.objects.filter(is_default=True)) == [second]
 
+    @pytest.mark.parametrize("flag", ["is_active", "is_default"])
+    def test_save_without_the_flag_leaves_the_others(self, db, flag):
+        """A save limited to other fields does not write the flag, so it switches nothing off:
+        a stale copy that still says True must not take the flag from the theme that has it."""
+        stale = Theme.objects.create(name="Старая", **{flag: True})
+        current = Theme.objects.create(name="Новая", **{flag: True})  # takes the flag
+        assert getattr(stale, flag)  # the copy in memory is stale
+
+        stale.name = "Старая, переименована"
+        stale.save(update_fields=["name"])
+
+        current.refresh_from_db()
+        assert getattr(current, flag)
+        assert list(Theme.objects.filter(**{flag: True})) == [current]
+
+    @pytest.mark.parametrize("flag", ["is_active", "is_default"])
+    def test_save_with_the_flag_switches_the_other_off(self, db, flag):
+        first = Theme.objects.create(name="Первая", **{flag: True})
+        second = Theme.objects.create(name="Вторая")
+        setattr(second, flag, True)
+        second.save(update_fields=[flag])
+
+        first.refresh_from_db()
+        assert not getattr(first, flag)
+
+    def test_insert_without_is_default_gets_false(self, db):
+        """The column has a database default: the previous release's container, which knows no
+        is_default, can still add a theme while a deploy runs."""
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"INSERT INTO {Theme._meta.db_table} (name, is_active, tips, accent, updated_at)"
+                " VALUES (%s, false, '', '', now())",
+                ["Старый контейнер"],
+            )
+        assert Theme.objects.get(name="Старый контейнер").is_default is False
+
     def test_default_and_active_are_separate(self, db):
         default = Theme.objects.create(name="Обычная", is_default=True)
         Theme.objects.create(name="Вечер", is_active=True)

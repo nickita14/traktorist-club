@@ -264,6 +264,7 @@ class Theme(models.Model):
     is_default = models.BooleanField(
         "по умолчанию",
         default=False,
+        db_default=False,
         help_text="Играет, когда ни одна тематика не включена; включённая тематика вечера "
         "главнее. Такая тематика одна: эта снимет отметку с остальных.",
     )
@@ -335,10 +336,14 @@ class Theme(models.Model):
         super().validate_constraints(exclude={*(exclude or ()), "is_active", "is_default"})
 
     def save(self, *args, **kwargs):
+        # Only a save that writes the flag switches the other theme off: one limited by
+        # update_fields to other fields leaves both flags as they are in the database.
+        fields = kwargs.get("update_fields")
+        written = set(fields) if fields is not None else {"is_active", "is_default"}
         with transaction.atomic():
-            if self.is_active:
+            if self.is_active and "is_active" in written:
                 Theme.objects.filter(is_active=True).exclude(pk=self.pk).update(is_active=False)
-            if self.is_default:
+            if self.is_default and "is_default" in written:
                 Theme.objects.filter(is_default=True).exclude(pk=self.pk).update(is_default=False)
             super().save(*args, **kwargs)
 
