@@ -434,27 +434,39 @@
     progressIcon();
   }
 
-  // The theme's progress icon rides the bars instead of the tractor. Its URL is its hash, so a
-  // failed one stays failed (iconFailed) until the theme names another; then the tractor shows.
+  // The theme's progress icon rides the bars instead of the tractor, but only once it has loaded:
+  // until its "load" the tractor stays. Its URL is its hash, so a failed one stays failed
+  // (iconFailed) until the theme names another; the tractor shows meanwhile. Every sync calls
+  // this with the same URL: nothing is written then (no new request, no flicker).
   let iconFailed = "";
 
   function progressIcon() {
     const url = theme?.progress_icon || "";
-    const own = Boolean(url) && iconFailed !== url;
     for (const icon of document.querySelectorAll("[data-progress-icon]")) {
       if (url && icon.getAttribute("src") !== url) {
         icon.src = url;
       } else if (!url && icon.hasAttribute("src")) {
         icon.removeAttribute("src");
       }
-      icon.hidden = !own;
+      const own =
+        Boolean(url) &&
+        iconFailed !== url &&
+        icon.getAttribute("src") === url &&
+        icon.complete &&
+        icon.naturalWidth > 0;
+      if (icon.hidden === own) {
+        icon.hidden = !own;
+      }
       const tractor = icon.parentElement.querySelector("[data-progress-tractor]");
-      tractor?.toggleAttribute("hidden", own); // an SVG element has no hidden property
+      if (tractor && tractor.hasAttribute("hidden") !== own) {
+        tractor.toggleAttribute("hidden", own); // an SVG element has no hidden property
+      }
     }
   }
 
   function watchIcons() {
     for (const icon of document.querySelectorAll("[data-progress-icon]")) {
+      icon.addEventListener("load", progressIcon);
       icon.addEventListener("error", () => {
         const url = icon.getAttribute("src") || "";
         if (!url) {

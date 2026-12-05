@@ -307,6 +307,110 @@ def test_icon_that_fails_to_load_brings_the_tractor_back(still):
     assert_clean(page)
 
 
+ICON_REQUESTS = re.compile(r"/tablo/icon/[0-9a-f]{64}/$")
+STATE_REQUESTS = re.compile(r"/tablo/[^/]+/state/")
+
+# Every change of the riders' hidden attributes from now on, counted in window.riderFlips.
+COUNT_RIDER_FLIPS = """() => {
+  window.riderFlips = 0;
+  const observer = new MutationObserver((changes) => { window.riderFlips += changes.length; });
+  for (const rider of document.querySelectorAll("[data-progress-rider]")) {
+    observer.observe(rider, { subtree: true, attributeFilter: ["hidden", "src"] });
+  }
+}"""
+
+
+def test_tractor_stays_until_the_icon_has_loaded(browser, live_server):
+    _, icon = icon_theme(is_active=True)
+    game = timed_game(rows=LEVELS)
+    paused(game, 60)
+    context = browser.new_context(reduced_motion="reduce", **LAPTOP)
+    context.add_init_script(COLLECT_CSP_VIOLATIONS)
+    page = context.new_page()
+    held = []
+
+    def hold(route):
+        held.append(route)
+
+    page.route(ICON_REQUESTS, hold)
+    # Not the load event: the held icon may be part of it.
+    page.goto(live_server.url + public_url(game), wait_until="domcontentloaded")
+    synced(page)
+    image = page.locator(f"{BOARD} [data-progress-icon]")
+    tractor = page.locator(f"{BOARD} [data-progress-tractor]")
+    url = reverse("tablo_progress_icon", args=[icon.sha256])
+
+    # The theme names the icon, its answer is held: the tractor rides meanwhile.
+    until(page, f"document.querySelector('{BOARD} [data-progress-icon]').getAttribute('src')")
+    assert image.get_attribute("src") == url
+    page.wait_for_timeout(1500)  # syncs come and go while the icon loads
+    expect(tractor).to_be_visible()
+    expect(image).to_be_hidden()
+    assert len(held) == 1  # both bars share the one request
+
+    held[0].continue_()
+    expect(image).to_be_visible(timeout=4000)
+    expect(tractor).to_be_hidden()
+    expect(page.locator(f"{BREAK_SCREEN} [data-progress-tractor]")).to_be_hidden()
+
+    # Several syncs later: the icon was fetched once, nothing was rewritten, nothing flickered.
+    page.evaluate(COUNT_RIDER_FLIPS)
+    page.wait_for_timeout(3500)
+    assert len(held) == 1
+    assert page.evaluate("window.riderFlips") == 0
+    expect(image).to_be_visible()
+    assert_clean(page)
+    context.close()
+
+
+def test_rider_follows_the_fill_while_the_clock_runs(browser, live_server):
+    """One page, a running clock: the display counts on its own between syncs, so with the state
+    requests after the first held (a sync would measure the real server time again) and the
+    page's clock moved forward, the rider's front stays on the moving fill edge, no reload."""
+    game = timed_game(rows=LEVELS)
+    running(game, 10)  # a 2-minute level, 10 s in
+    context = browser.new_context(reduced_motion="reduce", **LAPTOP)
+    context.add_init_script(COLLECT_CSP_VIOLATIONS)
+    page = context.new_page()
+    page.clock.install()
+    answered = []
+    held = []
+
+    def state(route):
+        if answered:
+            held.append(route)
+        else:
+            answered.append(route.request.url)
+            route.continue_()
+
+    page.route(STATE_REQUESTS, state)
+    page.goto(live_server.url + public_url(game))
+    synced(page)
+    page.evaluate("window.samePage = true")
+    expect(page.locator("body")).to_have_class(re.compile(r"\btablo-is-running\b"))
+
+    positions = [page.evaluate(GEOMETRY, BOARD)]
+    for _ in range(2):
+        page.clock.fast_forward(30_000)
+        page.wait_for_timeout(300)  # a render tick of the (still flowing) page clock
+        positions.append(page.evaluate(GEOMETRY, BOARD))
+
+    assert page.evaluate("window.samePage") is True
+    for geometry in positions:
+        assert_front_at_the_fill(geometry)
+        assert_on_the_bar(geometry)
+    ratios = [geometry["ratio"] for geometry in positions]
+    fronts = [geometry["riderRight"] for geometry in positions]
+    assert ratios[0] == pytest.approx(10 / 120, abs=0.03)
+    # 30 s of a 120 s level each step: a quarter of the bar.
+    assert ratios[1] - ratios[0] == pytest.approx(0.25, abs=0.03)
+    assert ratios[2] - ratios[1] == pytest.approx(0.25, abs=0.03)
+    assert fronts[0] < fronts[1] < fronts[2]
+    assert answered and held  # one sync answered, the later ones never reached the server
+    assert_clean(page)
+    context.close()
+
+
 def test_preview_shows_the_theme_icon(laptop):  # noqa: F811
     created, icon = icon_theme()  # not active: the preview takes any theme
     page = laptop(reverse("live:theme_preview", args=[created.pk]))
