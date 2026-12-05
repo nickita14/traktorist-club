@@ -248,6 +248,11 @@ class CoverType(models.TextChoices):
     WEBP = "image/webp", "webp"
 
 
+class IconType(models.TextChoices):
+    PNG = "image/png", "png"
+    WEBP = "image/webp", "webp"
+
+
 # The accent is drawn on ink (the break screen): large text and markers, so 3:1 (WCAG AA large).
 ACCENT_MIN_CONTRAST = 3.0
 HEX_COLOR = RegexValidator(r"^#[0-9a-fA-F]{6}$", "Цвет в виде #RRGGBB.")
@@ -403,6 +408,39 @@ class ThemeCover(models.Model):
 
     def __str__(self) -> str:
         return f"{self.theme}: обложка"
+
+
+class ThemeProgressIcon(models.Model):
+    """A theme's progress icon (Значок прогресса): a small picture with a transparent background
+    that rides the display's level progress bar instead of the built-in tractor.
+
+    Kept like the cover: its own row, so loading a theme never reads the bytes, served by its
+    hash (``live.views.tablo_progress_icon``); two themes may share an icon.
+    """
+
+    theme = models.OneToOneField(
+        Theme, on_delete=models.CASCADE, related_name="progress_icon", verbose_name="тематика"
+    )
+    content_type = models.CharField("формат", max_length=20, choices=IconType)
+    size = models.PositiveIntegerField("размер, байт")
+    width = models.PositiveSmallIntegerField("ширина, px")
+    height = models.PositiveSmallIntegerField("высота, px")
+    sha256 = models.CharField("хеш", max_length=64, db_index=True, editable=False)
+    data = models.BinaryField("данные")
+    created_at = models.DateTimeField("загружен", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "значок прогресса"
+        verbose_name_plural = "значки прогресса"
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(content_type__in=IconType.values),
+                name="themeprogressicon_type_valid",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.theme}: значок прогресса"
 
 
 class ThemeEvent(models.Model):

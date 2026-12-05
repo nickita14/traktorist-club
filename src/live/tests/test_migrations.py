@@ -89,3 +89,28 @@ def test_default_theme_and_level_sound_forward_and_back():
     Theme = apps.get_model("live", "Theme")
     assert Theme.objects.filter(name="Вечер", is_active=True).exists()
     migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())
+
+
+def test_progress_icon_forward_and_back():
+    from django.db import IntegrityError, transaction
+
+    apps = migrate([("live", "0008_theme_default_level_sound")])
+    Theme = apps.get_model("live", "Theme")
+    kept = Theme.objects.create(name="Вечер", is_active=True)
+
+    apps = migrate([("live", "0009_themeprogressicon")])
+    Theme = apps.get_model("live", "Theme")
+    ThemeProgressIcon = apps.get_model("live", "ThemeProgressIcon")
+    theme = Theme.objects.get(pk=kept.pk)
+    fields = {"size": 4, "width": 64, "height": 40, "sha256": "0" * 64, "data": b"\x89PNG"}
+    ThemeProgressIcon.objects.create(theme=theme, content_type="image/png", **fields)
+    other = Theme.objects.create(name="Другая")
+    with pytest.raises(IntegrityError), transaction.atomic():
+        ThemeProgressIcon.objects.create(theme=other, content_type="image/jpeg", **fields)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        ThemeProgressIcon.objects.create(theme=theme, content_type="image/webp", **fields)
+
+    apps = migrate([("live", "0008_theme_default_level_sound")])
+    Theme = apps.get_model("live", "Theme")
+    assert Theme.objects.filter(name="Вечер", is_active=True).exists()
+    migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())

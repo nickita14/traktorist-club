@@ -32,7 +32,14 @@ from live import manifest as app_manifest
 from live.access import is_organizer, organizer_required
 from live.actions import GameGone, Outcome, RuleError
 from live.forms import ExitForm, NewPlayerForm, StartForm, parse_int
-from live.models import BlindTimer, EventKind, LiveAction, ThemeCover, ThemeSound
+from live.models import (
+    BlindTimer,
+    EventKind,
+    LiveAction,
+    ThemeCover,
+    ThemeProgressIcon,
+    ThemeSound,
+)
 
 SEAT_CANDIDATES = 30
 # Quick-add buttons on the lineup before anything is searched.
@@ -723,6 +730,12 @@ def tablo_sound(request, digest: str):
 def tablo_cover(request, digest: str):
     """A theme's break screen image by its hash, for the display and the admin."""
     return _by_hash(request, ThemeCover, digest)
+
+
+@require_GET
+def tablo_progress_icon(request, digest: str):
+    """A theme's progress icon (Значок прогресса) by its hash, for the display and the admin."""
+    return _by_hash(request, ThemeProgressIcon, digest)
 
 
 # The theme preview ("Проверить" on a theme in the admin): the display with an invented board and

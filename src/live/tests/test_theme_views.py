@@ -2,6 +2,7 @@
 theme admin."""
 
 import hashlib
+import re
 
 import pytest
 from django.conf import settings
@@ -23,10 +24,22 @@ from live.models import (
     Theme,
     ThemeCover,
     ThemeEvent,
+    ThemeProgressIcon,
     ThemeSound,
 )
 from live.tests.conftest import key, live_game, seat
-from live.tests.test_themes import JPEG, MP3, OGG, PNG, SVG, WAV
+from live.tests.test_themes import (
+    ICON,
+    JPEG,
+    MP3,
+    OGG,
+    PNG,
+    SVG,
+    WAV,
+    png_bytes,
+    store_icon,
+    webp_bytes,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -174,6 +187,33 @@ class TestState:
         sql = " ".join(query["sql"] for query in queries.captured_queries)
         assert '"live_themecover"."data"' not in sql
 
+    def test_progress_icon_costs_no_query_and_no_bytes(
+        self, client, timed, django_assert_num_queries
+    ):
+        game, results = timed
+        cursor = latest(game)
+        icon = store_icon(Theme.objects.create(name="Вечер", is_active=True))
+        for result in results[:2]:
+            actions.eliminate(game.pk, key(), None, result.pk)
+        url = public(game)
+        with django_assert_num_queries(7) as queries:
+            data = client.get(url, {"after": cursor}).json()
+
+        assert data["theme"]["progress_icon"] == f"/tablo/icon/{icon.sha256}/"
+        sql = " ".join(query["sql"] for query in queries.captured_queries)
+        assert '"live_themeprogressicon"."data"' not in sql
+        assert client.get(data["theme"]["progress_icon"]).content == ICON
+
+    def test_no_progress_icon(self, client, timed):
+        game, _ = timed
+        assert (
+            client.get(public(game), {"after": latest(game)}).json()["theme"]["progress_icon"]
+            is None
+        )
+        Theme.objects.create(name="Вечер", is_active=True)
+        data = client.get(public(game), {"after": latest(game)}).json()
+        assert data["theme"]["progress_icon"] is None
+
     def test_replaced_sound_reaches_the_display(self, client, org, timed):
         game, _ = timed
         theme = Theme.objects.create(name="Вечер", is_active=True)
@@ -269,6 +309,49 @@ class TestCover:
         assert client.get("/tablo/cover/xyz/").status_code == 404
 
 
+class TestProgressIconFile:
+    def test_served_by_its_hash(self, client, db):
+        icon = store_icon(Theme.objects.create(name="Вечер"))
+        response = client.get(reverse("tablo_progress_icon", args=[icon.sha256]))
+
+        assert response.status_code == 200
+        assert response.content == ICON
+        assert response["Content-Type"] == "image/png"
+        assert response["ETag"] == f'"{icon.sha256}"'
+        assert response["Cache-Control"] == "public, max-age=31536000, immutable"
+        assert response["X-Content-Type-Options"] == "nosniff"
+        assert response["X-Robots-Tag"] == "noindex, nofollow"
+        assert "unsafe" not in response["Content-Security-Policy"]
+
+    def test_webp(self, client, db):
+        webp = webp_bytes("VP8L", 100, 50)
+        icon = store_icon(Theme.objects.create(name="Вечер"), webp, "a.webp")
+        response = client.get(reverse("tablo_progress_icon", args=[icon.sha256]))
+        assert (response.content, response["Content-Type"]) == (webp, "image/webp")
+
+    def test_not_modified(self, client, db, django_assert_num_queries):
+        icon = store_icon(Theme.objects.create(name="Вечер"))
+        url = reverse("tablo_progress_icon", args=[icon.sha256])
+        with django_assert_num_queries(0):
+            response = client.get(url, headers={"If-None-Match": f'"{icon.sha256}"'})
+        assert response.status_code == 304
+        assert response["ETag"] == f'"{icon.sha256}"'
+        assert response["Cache-Control"] == "public, max-age=31536000, immutable"
+
+    def test_two_themes_share_an_icon(self, client, db):
+        first = store_icon(Theme.objects.create(name="Первая"))
+        second = store_icon(Theme.objects.create(name="Вторая"))
+        assert first.sha256 == second.sha256 and first.pk != second.pk
+        assert client.get(reverse("tablo_progress_icon", args=[first.sha256])).content == ICON
+
+    def test_unknown(self, client, db):
+        assert client.get(reverse("tablo_progress_icon", args=["0" * 64])).status_code == 404
+        assert client.get("/tablo/icon/xyz/").status_code == 404
+        # A cover's hash is no icon.
+        cover = themes.store_cover(Theme.objects.create(name="Вечер"), PNG, "image/png")
+        assert client.get(f"/tablo/icon/{cover.sha256}/").status_code == 404
+
+
 class TestPreview:
     def url(self, theme, name="live:theme_preview"):
         return reverse(name, args=[theme.pk])
@@ -301,6 +384,18 @@ class TestPreview:
         data = org.get(self.url(theme, "live:theme_preview_state"), {"scene": "break"}).json()
         assert data["theme"]["accent"] == "#f2ede3"
         assert data["theme"]["cover"] == f"/tablo/cover/{cover.sha256}/"
+
+    def test_state_carries_the_progress_icon(self, org, db, django_assert_max_num_queries):
+        theme = Theme.objects.create(name="Вечер")
+        url = self.url(theme, "live:theme_preview_state")
+        assert org.get(url).json()["theme"]["progress_icon"] is None
+
+        icon = store_icon(theme)
+        with CaptureQueriesContext(connection) as queries:
+            data = org.get(url).json()
+        assert data["theme"]["progress_icon"] == f"/tablo/icon/{icon.sha256}/"
+        sql = " ".join(query["sql"] for query in queries.captured_queries)
+        assert '"live_themeprogressicon"."data"' not in sql
 
     def test_state_carries_the_level_sound(self, org, db):
         gong = themes.store_sound("gong.ogg", OGG, "audio/ogg")
@@ -487,6 +582,104 @@ class TestAdmin:
         )
         assert "Обложка больше" in response.text
         assert not ThemeCover.objects.exists()
+
+    def test_progress_icon(self, org):
+        response = org.post(
+            reverse("admin:live_theme_add"),
+            self.form(progress_icon=SimpleUploadedFile("i.png", ICON)),
+        )
+        assert response.status_code == 302, response.text
+        theme = Theme.objects.get()
+        icon = theme.progress_icon
+        assert (icon.content_type, icon.width, icon.height) == ("image/png", 64, 40)
+        assert bytes(icon.data) == ICON
+
+        url = reverse("admin:live_theme_change", args=[theme.pk])
+        page = org.get(url).text
+        assert f'class="admin-progress-icon" src="/tablo/icon/{icon.sha256}/"' in page
+        assert '<span class="admin-num">64\u00d740</span> px' in page
+        assert "Текущий значок" in page
+        assert 'name="remove_progress_icon"' in page
+        assert 'accept=".png,.webp"' in page
+        assert "Пусто: трактор." in page
+
+        change = self.form(**{"events-TOTAL_FORMS": "0"})
+        webp = webp_bytes("VP8X", 120, 60)
+        response = org.post(url, change | {"progress_icon": SimpleUploadedFile("i.webp", webp)})
+        assert response.status_code == 302, response.text
+        icon = ThemeProgressIcon.objects.get()
+        assert (icon.content_type, icon.width, icon.height) == ("image/webp", 120, 60)
+        assert icon.sha256 == hashlib.sha256(webp).hexdigest()
+
+        both = change | {
+            "progress_icon": SimpleUploadedFile("i.png", ICON),
+            "remove_progress_icon": "on",
+        }
+        assert "Либо новый значок, либо убрать." in org.post(url, both).text
+        assert ThemeProgressIcon.objects.get().content_type == "image/webp"
+
+        assert org.post(url, change | {"remove_progress_icon": "on"}).status_code == 302
+        assert not ThemeProgressIcon.objects.exists()
+        page = org.get(url).text
+        assert 'name="progress_icon"' in page
+        assert 'name="remove_progress_icon"' not in page
+
+    def test_cover_and_icon_together(self, org):
+        response = org.post(
+            reverse("admin:live_theme_add"),
+            self.form(
+                cover=SimpleUploadedFile("c.jpg", JPEG),
+                progress_icon=SimpleUploadedFile("i.png", ICON),
+            ),
+        )
+        assert response.status_code == 302, response.text
+        theme = Theme.objects.get()
+        assert bytes(theme.cover.data) == JPEG
+        assert bytes(theme.progress_icon.data) == ICON
+
+    @pytest.mark.parametrize(
+        ("name", "data", "message"),
+        [
+            ("i.svg", SVG, "Значок: только png или webp."),
+            ("i.png", SVG, "Это не png"),
+            ("i.png", png_bytes(64, 40, colour_type=2), "Значок без прозрачного фона."),
+            ("i.png", png_bytes(80, 16), "Значок слишком вытянутый"),
+        ],
+    )
+    def test_progress_icon_refused(self, org, name, data, message):
+        response = org.post(
+            reverse("admin:live_theme_add"),
+            self.form(progress_icon=SimpleUploadedFile(name, data)),
+        )
+        assert response.status_code == 200
+        assert message in response.text
+        assert not Theme.objects.exists()
+
+    def test_empty_sound_labels(self, org):
+        theme = Theme.objects.create(name="Вечер")
+        ThemeEvent.objects.create(theme=theme, kind=EventKind.BUST)
+        themes.store_sound("gong.ogg", OGG, "audio/ogg")
+        for url in (
+            reverse("admin:live_theme_change", args=[theme.pk]),
+            reverse("admin:live_theme_add"),
+        ):
+            page = org.get(url).text
+            assert "- Select an option -" not in page
+            selects = {
+                name: re.search(rf'<select name="{name}".*?</select>', page, re.S).group(0)
+                for name in ("level_sound", "events-__prefix__-sound")
+            }
+            empty = {
+                name: re.search(r'<option value=""[^>]*>([^<]*)</option>', html).group(1)
+                for name, html in selects.items()
+            }
+            assert empty == {
+                "level_sound": "Встроенный гонг",
+                "events-__prefix__-sound": "Без звука",
+            }
+        page = org.get(reverse("admin:live_theme_change", args=[theme.pk])).text
+        row = re.search(r'<select name="events-0-sound".*?</select>', page, re.S).group(0)
+        assert '<option value="" selected>Без звука</option>' in row
 
     def test_dark_accent_refused(self, org):
         response = org.post(reverse("admin:live_theme_add"), self.form(accent="#b3261e"))

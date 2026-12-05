@@ -2,6 +2,8 @@
 display announces, derived from the action log."""
 
 import hashlib
+import struct
+import zlib
 
 import pytest
 from django.core.exceptions import ValidationError
@@ -21,6 +23,7 @@ from live.models import (
     Theme,
     ThemeCover,
     ThemeEvent,
+    ThemeProgressIcon,
     ThemeSound,
 )
 from live.tests.conftest import key, live_game, seat
@@ -36,6 +39,51 @@ JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + bytes(64)
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + bytes(64)
 WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + bytes(64)
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+
+# Real images for the progress icon (Значок прогресса), built with the standard library.
+PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+
+
+def _png_chunk(kind: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def png_bytes(width, height, colour_type=6, trns=False, pad=0) -> bytes:
+    """A valid PNG (8 bits per channel, every pixel zero: transparent where there is alpha).
+
+    ``colour_type`` 0 grey, 2 RGB, 3 palette, 4 grey + alpha, 6 RGBA; ``trns`` adds a tRNS
+    chunk (transparency without an alpha channel); ``pad`` adds that many bytes in a text chunk.
+    """
+    chunks = [_png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, colour_type, 0, 0, 0))]
+    if colour_type == 3:
+        chunks.append(_png_chunk(b"PLTE", b"\xf2\xed\xe3"))
+    if trns:
+        chunks.append(_png_chunk(b"tRNS", b"\x00" if colour_type == 3 else b"\x00" * 6))
+    row = b"\x00" + bytes(width * PNG_CHANNELS[colour_type])
+    chunks.append(_png_chunk(b"IDAT", zlib.compress(row * height)))
+    if pad:
+        chunks.append(_png_chunk(b"tEXt", b"Comment\x00" + b"x" * pad))
+    chunks.append(_png_chunk(b"IEND", b""))
+    return b"\x89PNG\r\n\x1a\n" + b"".join(chunks)
+
+
+def webp_bytes(kind, width, height, alpha=True) -> bytes:
+    """A WebP whose header is right (the image data after it is not): ``kind`` is "VP8X"
+    (extended, ``alpha`` in its flags), "VP8L" (lossless, ``alpha`` in its alpha_is_used bit) or
+    "VP8 " (lossy, never alpha)."""
+    if kind == "VP8X":
+        body = bytes([0x10 if alpha else 0]) + bytes(3)
+        body += (width - 1).to_bytes(3, "little") + (height - 1).to_bytes(3, "little")
+    elif kind == "VP8L":
+        bits = (width - 1) | (height - 1) << 14 | int(alpha) << 28
+        body = b"\x2f" + bits.to_bytes(4, "little") + bytes(16)
+    else:
+        body = b"\x00\x00\x00\x9d\x01\x2a" + struct.pack("<HH", width, height) + bytes(16)
+    chunk = kind.encode() + struct.pack("<I", len(body)) + body
+    return b"RIFF" + struct.pack("<I", 4 + len(chunk)) + b"WEBP" + chunk
+
+
+ICON = png_bytes(64, 40)
 
 
 @pytest.fixture
@@ -300,6 +348,97 @@ class TestCovers:
         assert cover.sha256 == hashlib.sha256(PNG).hexdigest()
 
 
+class TestProgressIcon:
+    @pytest.mark.parametrize(
+        ("name", "data", "facts"),
+        [
+            ("rgba.png", png_bytes(64, 40), ("image/png", 64, 40)),
+            ("grey.PNG", png_bytes(32, 32, colour_type=4), ("image/png", 32, 32)),
+            ("palette.png", png_bytes(48, 24, colour_type=3, trns=True), ("image/png", 48, 24)),
+            ("rgb.png", png_bytes(20, 40, colour_type=2, trns=True), ("image/png", 20, 40)),
+            ("lossless.webp", webp_bytes("VP8L", 100, 50), ("image/webp", 100, 50)),
+            ("extended.webp", webp_bytes("VP8X", 512, 128), ("image/webp", 512, 128)),
+            ("smallest.png", png_bytes(16, 16), ("image/png", 16, 16)),
+            ("tall.png", png_bytes(16, 32), ("image/png", 16, 32)),
+        ],
+    )
+    def test_accepted(self, name, data, facts):
+        icon = themes.read_progress_icon(upload(name, data))
+        assert icon == themes.ProgressIconFile(data, *facts)
+        assert themes.check_progress_icon(data, name) == icon
+
+    @pytest.mark.parametrize(
+        ("name", "data", "message"),
+        [
+            ("a.svg", SVG, "Значок: только png или webp."),
+            ("a.gif", b"GIF89a" + bytes(32), "Значок: только png или webp."),
+            ("a.jpg", JPEG, "Значок: только png или webp."),
+            ("noext", ICON, "Значок: только png или webp."),
+            ("a.png", JPEG, "Это не png: файл не похож на картинку такого формата."),
+            ("a.png", b"<html>" + bytes(64), "Это не png"),
+            ("a.png", SVG, "Это не png"),
+            ("a.webp", ICON, "Это не webp"),
+            ("a.png", webp_bytes("VP8L", 64, 40), "Это не png"),
+            ("a.png", ICON[:20], "Это не png"),
+            ("a.png", ICON[:40], "Это не png"),
+            ("a.png", PNG, "Это не png"),  # IHDR with garbage after it
+            ("a.webp", WEBP[:20], "Это не webp"),
+            ("a.webp", b"RIFF\x24\x00\x00\x00WEBPALPH" + bytes(64), "Это не webp"),
+            ("a.png", png_bytes(64, 40, colour_type=2), "Значок без прозрачного фона."),
+            ("a.png", png_bytes(64, 40, colour_type=0), "Значок без прозрачного фона."),
+            ("a.png", png_bytes(64, 40, colour_type=3), "Значок без прозрачного фона."),
+            ("a.webp", webp_bytes("VP8 ", 64, 40), "Значок без прозрачного фона."),
+            ("a.webp", webp_bytes("VP8X", 64, 40, alpha=False), "Значок без прозрачного фона."),
+            ("a.webp", webp_bytes("VP8L", 64, 40, alpha=False), "Значок без прозрачного фона."),
+            ("a.png", b"", "Файл пустой."),
+            ("a.png", png_bytes(15, 15), "Значок: от 16 до 512 px по каждой стороне."),
+            ("a.png", png_bytes(40, 15), "от 16 до 512 px"),
+            ("a.png", png_bytes(513, 513), "от 16 до 512 px"),
+            ("a.webp", webp_bytes("VP8X", 600, 200), "от 16 до 512 px"),
+            ("a.png", png_bytes(80, 16), "Значок слишком вытянутый: от 1:2 до 4:1."),
+            ("a.png", png_bytes(16, 33), "Значок слишком вытянутый"),
+        ],
+    )
+    def test_refused(self, name, data, message):
+        with pytest.raises(ValidationError, match=message):
+            themes.read_progress_icon(upload(name, data))
+
+    def test_size_limit(self, settings):
+        assert settings.THEME_PROGRESS_ICON_MAX_BYTES == 512 * 1024
+        big = png_bytes(64, 40, pad=settings.THEME_PROGRESS_ICON_MAX_BYTES)
+        with pytest.raises(ValidationError, match="Значок больше 512 КБ."):
+            themes.read_progress_icon(upload("a.png", big))
+        with pytest.raises(ValidationError, match="Значок больше 512 КБ."):
+            themes.check_progress_icon(big, "a.png")
+        just = png_bytes(64, 40, pad=settings.THEME_PROGRESS_ICON_MAX_BYTES - len(ICON) - 20)
+        assert len(just) == settings.THEME_PROGRESS_ICON_MAX_BYTES
+        assert themes.read_progress_icon(upload("a.png", just)).width == 64
+
+    def test_store_replaces(self, db):
+        theme = Theme.objects.create(name="Вечер")
+        first = themes.store_progress_icon(theme, themes.check_progress_icon(ICON, "a.png"))
+        webp = webp_bytes("VP8L", 100, 50)
+        second = themes.store_progress_icon(theme, themes.check_progress_icon(webp, "b.webp"))
+
+        assert first.pk == second.pk
+        icon = ThemeProgressIcon.objects.get()
+        assert (icon.content_type, icon.size, bytes(icon.data)) == ("image/webp", len(webp), webp)
+        assert (icon.width, icon.height) == (100, 50)
+        assert icon.sha256 == hashlib.sha256(webp).hexdigest()
+        assert themes.theme_progress_icon(Theme.objects.get()) == icon
+        assert themes.progress_icon_url(icon) == f"/tablo/icon/{icon.sha256}/"
+
+    def test_none(self, db):
+        assert themes.theme_progress_icon(None) is None
+        assert themes.theme_progress_icon(Theme(name="Новая")) is None
+        assert themes.theme_progress_icon(Theme.objects.create(name="Вечер")) is None
+        assert themes.progress_icon_url(None) is None
+
+
+def store_icon(theme, data=ICON, name="a.png"):
+    return themes.store_progress_icon(theme, themes.check_progress_icon(data, name))
+
+
 class TestAccent:
     def test_contrast(self):
         assert themes.contrast("#000000", "#ffffff") == pytest.approx(21)
@@ -335,6 +474,7 @@ class TestPayload:
 
         assert payload["name"] == "" and payload["tips"] == []
         assert payload["accent"] == "" and payload["cover"] is None
+        assert payload["progress_icon"] is None
         assert set(payload["events"]) == set(EventKind.values)
         assert payload["events"]["bust"] == {
             "enabled": True,
@@ -394,6 +534,27 @@ class TestPayload:
         assert '"live_themecover"."sha256"' in sql
         assert '"live_themecover"."data"' not in sql
 
+    def test_progress_icon(self, db, django_assert_num_queries):
+        theme = Theme.objects.create(name="Вечер", is_active=True)
+        assert themes.theme_payload(themes.effective_theme())["progress_icon"] is None
+        icon = store_icon(theme)
+        with django_assert_num_queries(2):
+            payload = themes.theme_payload(themes.effective_theme())
+        assert payload["progress_icon"] == f"/tablo/icon/{icon.sha256}/"
+
+        icon.delete()
+        assert themes.theme_payload(themes.effective_theme())["progress_icon"] is None
+
+    def test_progress_icon_bytes_are_never_loaded(self, db):
+        theme = Theme.objects.create(name="Вечер", is_active=True)
+        store_icon(theme)
+        for loaded in (themes.effective_theme, lambda: themes.theme_with_events(theme.pk)):
+            with CaptureQueriesContext(connection) as queries:
+                themes.theme_payload(loaded())
+            sql = " ".join(query["sql"] for query in queries.captured_queries)
+            assert '"live_themeprogressicon"."sha256"' in sql
+            assert '"live_themeprogressicon"."data"' not in sql
+
     def test_inactive_theme_is_ignored(self, db):
         Theme.objects.create(name="Вечер")
         assert themes.effective_theme() is None
@@ -442,18 +603,20 @@ class TestEffectiveTheme:
             assert themes.effective_theme_label() is None
 
     def test_the_whole_theme_wins(self, db):
-        """An active theme never borrows the default theme's sounds or rows."""
+        """An active theme never borrows the default theme's sounds, rows or progress icon."""
         gong = themes.store_sound("gong.ogg", OGG, "audio/ogg")
         fanfare = themes.store_sound("fanfare.wav", WAV, "audio/wav")
         default = Theme.objects.create(name="Обычная", is_default=True, level_sound=gong)
         ThemeEvent.objects.create(
             theme=default, kind=EventKind.WINNER, title="Чемпион", caption="{name}", sound=fanfare
         )
+        store_icon(default)
         Theme.objects.create(name="Вечер", is_active=True)
 
         payload = themes.theme_payload(themes.effective_theme())
         assert payload["name"] == "Вечер"
         assert payload["level_sound"] is None
+        assert payload["progress_icon"] is None
         assert payload["events"]["winner"] == themes.DEFAULTS["winner"]
 
     def test_default_theme_turns_on_only_what_it_defines(self, db):
