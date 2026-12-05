@@ -12,8 +12,16 @@
  *   request at a 1 s interval does not make it flicker.
  * - Organizer controls (only when data-act-url is set): buttons and the space bar. Every press
  *   has its own idempotency key; a press that got no answer is sent again with the same key.
- * - A short beep a minute before a level ends and at the level change (Web Audio, after the
- *   first tap: browsers block sound until a gesture), and the Screen Wake Lock where supported.
+ * - Sound only after the first tap (browsers block it until a gesture): a short beep a minute
+ *   before a level ends, and at the level change (or when the last level runs out) the level
+ *   sound: the theme's level_sound file when it names one, played once to its end and never
+ *   stopped by an overlay, else gong(), synthesized with Web Audio (no file); the gong also
+ *   plays when that file fails or is not ready within LEVEL_SOUND_WAIT_MS. Nothing plays while
+ *   paused (a pause cancels a level sound still loading), nor on the preview's scene switches
+ *   (its "Смена уровня" button plays the level sound). The Screen Wake Lock where supported.
+ * - The last minute of a level (BlindClock lastMinute, live.clock.Clock.last_minute) puts
+ *   tablo-last-minute on <body>: the board turns red. The progress bars (the board's and the
+ *   break screen's) are set in the same frame from the same clock.
  * - Theme nights (live.themes): each sync passes the last action seen (data-event-cursor, the
  *   latest one when the page was rendered, so nothing is replayed) and gets the table events
  *   since and the theme. Events play one after another in the overlay, each for its seconds; a
@@ -90,11 +98,10 @@
     const row = clock.current;
 
     text("clock", clockApi.format(clock.remaining));
-    const progress = find("progress");
-    progress.max = row.duration / 1000;
-    progress.value = Math.min((row.duration - clock.remaining) / 1000, row.duration / 1000);
+    progressBar("progress", clock);
     body.classList.toggle("tablo-is-paused", clock.paused);
     body.classList.toggle("tablo-is-break", row.isBreak);
+    body.classList.toggle("tablo-last-minute", clock.lastMinute);
     show("paused-stamp", clock.paused);
     show("finished", clock.finished);
 
@@ -114,12 +121,8 @@
       text("break-next-value", next ? blinds(next) : "");
     } else {
       text("blinds-now", blinds(row));
-      show("ante-now", row.ante > 0);
-      text("ante-now-value", clockApi.money(row.ante));
       show("next", Boolean(next));
       text("blinds-next", next ? blinds(next) : "");
-      show("ante-next", Boolean(next && next.ante > 0));
-      text("ante-next-value", next ? clockApi.money(next.ante) : "");
     }
 
     // Right column. No break left: no "до перерыва" at all.
@@ -154,6 +157,17 @@
     breakFrame(clock);
     breakMusic(clock);
     rendered = { position: row.position, remaining: clock.remaining, finished: clock.finished };
+  }
+
+  // A row's progress: elapsed seconds with fractions, from the frame's clock (no timer of its own).
+  function progressBar(name, clock) {
+    const bar = find(name);
+    if (!bar) {
+      return;
+    }
+    const duration = clock.current.duration / 1000;
+    bar.max = duration;
+    bar.value = Math.min(Math.max(duration - clock.remaining / 1000, 0), duration);
   }
 
   // Theme nights.
@@ -271,37 +285,66 @@
     playNext();
   }
 
-  // Sounds: fetched once per URL (same origin: connect-src 'self'), decoded on first play.
+  // Sounds: fetched once per URL (same origin: connect-src 'self'), decoded on first play. A
+  // fetch or decode that fails marks its entry failed: the preload (setTheme, on every sync)
+  // leaves it alone, so a broken URL is not fetched every second, and the next play evicts it
+  // and fetches again.
   const soundCache = new Map();
 
-  function loadSound(url) {
-    if (!url || soundCache.has(url)) {
+  function loadSound(url, retry = false) {
+    if (!url) {
       return;
     }
-    const bytes = fetch(url, { credentials: "same-origin" })
+    const cached = soundCache.get(url);
+    if (cached && !(retry && cached.failed)) {
+      return;
+    }
+    const entry = { bytes: null, decoded: null, failed: false };
+    entry.bytes = fetch(url, { credentials: "same-origin" })
       .then((response) => (response.ok ? response.arrayBuffer() : null))
-      .catch(() => null);
-    soundCache.set(url, { bytes, decoded: null });
+      .catch(() => null)
+      .then((bytes) => {
+        entry.failed = !bytes;
+        return bytes;
+      });
+    soundCache.set(url, entry);
   }
+
+  // How long a level change waits for the theme's level sound before the gong plays instead.
+  const LEVEL_SOUND_WAIT_MS = 1500;
 
   // Starts a sound (looped or once) and returns its handle for stopSound, or null without
   // sound. The file may still be loading: a handle stopped before it is ready never plays.
-  function startSound(url, loop = false) {
+  // With a fallback (the level sound's gong), a file that fails, or is not ready within
+  // LEVEL_SOUND_WAIT_MS, plays the fallback instead, unless the handle was stopped first.
+  function startSound(url, { loop = false, fallback = null } = {}) {
     if (!url || !audio || audio.state !== "running") {
       return null;
     }
-    const handle = { source: null, gain: null, stopped: false };
-    loadSound(url);
+    const handle = { source: null, gain: null, stopped: false, timer: null };
+    loadSound(url, true);
     const entry = soundCache.get(url);
+    const failed = () => {
+      clearTimeout(handle.timer);
+      if (fallback && !handle.stopped) {
+        handle.stopped = true;
+        fallback();
+      }
+    };
+    if (fallback) {
+      handle.timer = setTimeout(failed, LEVEL_SOUND_WAIT_MS);
+    }
     (async () => {
       try {
         const bytes = await entry.bytes;
         if (!bytes) {
+          failed();
           return;
         }
         if (!entry.decoded) {
           entry.decoded = await audio.decodeAudioData(bytes.slice(0));
         }
+        clearTimeout(handle.timer);
         if (handle.stopped) {
           return;
         }
@@ -312,7 +355,9 @@
         handle.source.connect(handle.gain).connect(audio.destination);
         handle.source.start();
       } catch {
-        // A file the browser cannot play: the overlay is enough.
+        // A file the browser cannot play: the overlay is enough (the level change: the gong).
+        entry.failed = true;
+        failed();
       }
     })();
     return handle;
@@ -324,6 +369,7 @@
       return;
     }
     handle.stopped = true;
+    clearTimeout(handle.timer);
     if (!handle.source) {
       return;
     }
@@ -351,7 +397,7 @@
       return;
     }
     stopBreakMusic();
-    const handle = wanted ? startSound(shown.sound, true) : null;
+    const handle = wanted ? startSound(shown.sound, { loop: true }) : null;
     if (handle) {
       breakSound = { key: wanted, handle }; // without sound yet: tried again next frame
     }
@@ -367,6 +413,7 @@
     for (const shown of Object.values(theme.events || {})) {
       loadSound(shown.sound);
     }
+    loadSound(theme.level_sound);
     breakArt();
   }
 
@@ -440,6 +487,7 @@
     text("break-screen-theme", theme.name || "");
     text("break-screen-title", substitute(shown.title, {}) || row.label);
     text("break-screen-clock", clockApi.format(clock.remaining));
+    progressBar("break-screen-progress", clock);
     show("break-screen-addon", Boolean(row.addon));
     const next = clock.nextLevel;
     text("break-screen-next-label", next ? `Дальше: уровень ${next.number} · ` : "");
@@ -483,13 +531,95 @@
     }
   }
 
+  // The level change gong: seven inharmonic partials (some in slightly detuned pairs, which
+  // beat), each decaying on its own (2.4 s low to 0.35 s high), struck by a 30 ms band-passed
+  // noise burst, through a compressor. About 2.5 s, loudest in the 300-1500 Hz band that music
+  // masks least. [frequency Hz, decay s, level]
+  const GONG_PARTIALS = [
+    [165, 2.4, 0.25],
+    [166.4, 2.4, 0.15],
+    [247, 2.0, 0.22],
+    [248.6, 2.0, 0.12],
+    [331, 1.7, 0.3],
+    [457, 1.3, 0.3],
+    [459.3, 1.3, 0.18],
+    [610, 1.0, 0.28],
+    [880, 0.6, 0.2],
+    [1320, 0.35, 0.12],
+  ];
+  const STRIKE_SECONDS = 0.03;
+  let noise = null; // the strike's noise, made once
+
+  function gong() {
+    if (!audio || audio.state !== "running") {
+      return;
+    }
+    const start = audio.currentTime + 0.01;
+    const compressor = audio.createDynamicsCompressor();
+    compressor.threshold.value = -18;
+    compressor.ratio.value = 6;
+    const master = audio.createGain();
+    master.gain.value = 0.9;
+    compressor.connect(master).connect(audio.destination);
+    for (const [frequency, decay, level] of GONG_PARTIALS) {
+      const tone = audio.createOscillator();
+      const gain = audio.createGain();
+      tone.frequency.value = frequency;
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(level, start + 0.005);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + decay);
+      tone.connect(gain).connect(compressor);
+      tone.start(start);
+      tone.stop(start + decay + 0.05);
+    }
+    if (!noise) {
+      const length = Math.round(audio.sampleRate * STRIKE_SECONDS);
+      noise = audio.createBuffer(1, length, audio.sampleRate);
+      const samples = noise.getChannelData(0);
+      for (let i = 0; i < length; i += 1) {
+        samples[i] = Math.random() * 2 - 1;
+      }
+    }
+    const strike = audio.createBufferSource();
+    strike.buffer = noise;
+    const band = audio.createBiquadFilter();
+    band.type = "bandpass";
+    band.frequency.value = 1200;
+    band.Q.value = 1.2;
+    const level = audio.createGain();
+    level.gain.setValueAtTime(0.5, start);
+    level.gain.exponentialRampToValueAtTime(0.0001, start + STRIKE_SECONDS);
+    strike.connect(band).connect(level).connect(compressor);
+    strike.start(start);
+  }
+
+  // The theme's level sound (a URL, once to its end) or the built-in gong, also when the file
+  // fails or is not ready in time. Its handle is kept: a pause cancels it (sounds()).
+  let levelHandle = null;
+
+  function levelSound() {
+    stopSound(levelHandle);
+    const url = theme?.level_sound || null;
+    levelHandle = url ? startSound(url, { fallback: gong }) : null;
+    if (!url) {
+      gong();
+    }
+  }
+
+  // The preview's scene switches move its sample board: there only the buttons make sound. A
+  // pause cancels the level sound, so one still loading never starts on a paused clock.
   function sounds(clock) {
-    if (!rendered || clock.paused) {
+    if (!rendered || preview) {
+      return;
+    }
+    if (clock.paused) {
+      stopSound(levelHandle);
+      levelHandle = null;
       return;
     }
     const changed = clock.current.position !== rendered.position;
     if (changed || (clock.finished && !rendered.finished)) {
-      beep(2);
+      levelSound();
     } else if (rendered.remaining > WARN_AT && clock.remaining <= WARN_AT) {
       beep(1);
     }
@@ -526,6 +656,7 @@
       hideOverlay(); // the winner stays on a finished game
     }
     stopBreakMusic();
+    body.classList.remove("tablo-last-minute");
     text("level-line", message);
     text("clock", "--:--");
     answered();
@@ -660,6 +791,15 @@
   // The theme preview's buttons.
   function previewEvent(kind) {
     const note = (message) => text("preview-note", message);
+    if (kind === "level") {
+      note("");
+      if (audio && audio.state === "suspended") {
+        audio.resume().then(levelSound); // the first tap may be this one
+      } else {
+        levelSound();
+      }
+      return;
+    }
     if (kind === "break") {
       scene = scene === "break" ? "" : "break";
       if (scene && !config("break")?.enabled) {

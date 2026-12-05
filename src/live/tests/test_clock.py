@@ -48,6 +48,7 @@ def test_shared_cases(case):
         "remaining": state.remaining.total_seconds(),
         "finished": state.finished,
         "until_break": None if until is None else until.total_seconds(),
+        "last_minute": state.last_minute,
     } == case["expect"]
 
 
@@ -66,6 +67,15 @@ def test_rebuys_until_the_level_before_the_addon_break():
     assert state.rebuys_until.number == 3
     assert not state.at_addon_break
     assert clock.clock_at(case_rows(), 4, NOW, None, NOW).at_addon_break
+
+
+def test_last_minute_boundaries():
+    rows = case_rows()
+    assert clock.LAST_MINUTE_SECONDS == 60
+    assert not clock.clock_at(rows, 1, at(-1139.5), None, NOW).last_minute  # 60.5 s left
+    assert clock.clock_at(rows, 1, at(-1140), None, NOW).last_minute
+    assert clock.clock_at(rows, 1, at(-1199.5), None, NOW).last_minute
+    assert not clock.clock_at(rows, 7, at(-1200), None, NOW).last_minute  # ran out
 
 
 def test_played_rows():

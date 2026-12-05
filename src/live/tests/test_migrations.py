@@ -63,3 +63,29 @@ def test_theme_permissions_forward_and_back():
     apps = migrate([("live", "0005_theme_nights")])
     assert organizer_theme_permissions(apps) == set()
     migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())
+
+
+def test_default_theme_and_level_sound_forward_and_back():
+    from django.db import IntegrityError, transaction
+
+    apps = migrate([("live", "0007_theme_accent_cover")])
+    Theme = apps.get_model("live", "Theme")
+    kept = Theme.objects.create(name="Вечер", is_active=True)
+
+    apps = migrate([("live", "0008_theme_default_level_sound")])
+    Theme = apps.get_model("live", "Theme")
+    ThemeSound = apps.get_model("live", "ThemeSound")
+    theme = Theme.objects.get(pk=kept.pk)
+    assert (theme.is_default, theme.level_sound_id) == (False, None)
+    sound = ThemeSound.objects.create(
+        name="Гонг", content_type="audio/ogg", size=4, sha256="0" * 64, data=b"OggS"
+    )
+    Theme.objects.filter(pk=theme.pk).update(is_default=True, level_sound=sound)
+    other = Theme.objects.create(name="Другая")
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Theme.objects.filter(pk=other.pk).update(is_default=True)
+
+    apps = migrate([("live", "0007_theme_accent_cover")])
+    Theme = apps.get_model("live", "Theme")
+    assert Theme.objects.filter(name="Вечер", is_active=True).exists()
+    migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())

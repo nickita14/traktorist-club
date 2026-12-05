@@ -3,7 +3,9 @@
 The display syncs its state every few seconds (``live.views.display_state``) and passes the last
 action it has seen (the cursor). ``table_events`` answers with what happened since, as public
 facts only (``Player.label``, the place, a rebuy's amount), and ``theme_payload`` with how to
-show each kind: the active theme's rows, else ``DEFAULTS``.
+show each kind: the effective theme's rows (``effective_theme``: the active theme, else the
+default one), else ``DEFAULTS``. The whole theme wins: an active theme never borrows a row or a
+sound from the default theme.
 
 Kinds of a bust, by the place the player got (``LiveAction.place``, stored when it was pressed)
 and the season's paid places: ``bubble_burst`` (place paid + 1: everyone left is in the money),
@@ -17,10 +19,11 @@ import datetime
 import hashlib
 import string
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db.models import Max, Prefetch
+from django.db.models import Max, Prefetch, Q
 from django.urls import reverse
 
 from club import stats
@@ -64,7 +67,8 @@ def _event(enabled, title, caption, style, seconds) -> dict:
     }
 
 
-# Without an active theme (or for a kind the theme has no row for): the club's own announcement.
+# Without a theme (active or default), or for a kind the theme has no row for: the club's own
+# announcement.
 DEFAULTS = {
     EventKind.BUST: _event(True, "Выбыл", "{name} · {place} место", OverlayStyle.STAMP, 5),
     EventKind.BUST_ITM: _event(
@@ -273,19 +277,49 @@ def contrast_on_ink(color: str) -> float:
 
 
 def _themes():
-    """Themes with their cover row (not its bytes), events and sounds (not their bytes)."""
+    """Themes with their cover row, level sound, events and sounds (none of their bytes)."""
     events = ThemeEvent.objects.select_related("sound").defer("sound__data")
     return (
-        Theme.objects.select_related("cover")
-        .defer("cover__data")
+        Theme.objects.select_related("cover", "level_sound")
+        .defer("cover__data", "level_sound__data")
         .prefetch_related(Prefetch("events", queryset=events))
     )
 
 
-def active_theme() -> Theme | None:
-    """The active theme with its cover, events and sounds (no file bytes). Two queries, one
-    when no theme is active."""
-    return _themes().filter(is_active=True).first()
+def _effective(queryset):
+    """The active theme first, else the default one (no row when neither)."""
+    return queryset.filter(Q(is_active=True) | Q(is_default=True)).order_by("-is_active")
+
+
+def effective_theme() -> Theme | None:
+    """The theme the display plays: the active theme, else the default theme, else None.
+
+    With its cover, level sound, events and sounds (no file bytes). Two queries, one when there
+    is no such theme. The theme comes whole: nothing is borrowed from the default theme.
+    """
+    return _effective(_themes()).first()
+
+
+class ThemeLabel(NamedTuple):
+    """How the live screens name the effective theme: "Тема: <name> (<state>)"."""
+
+    name: str
+    state: str
+
+
+ACTIVE_LABEL = "активна"
+DEFAULT_LABEL = "по умолчанию"
+
+
+def effective_theme_label() -> ThemeLabel | None:
+    """The effective theme's name and why it plays ("активна" or "по умолчанию"), or None.
+
+    One query.
+    """
+    row = _effective(Theme.objects).values("name", "is_active").first()
+    if row is None:
+        return None
+    return ThemeLabel(row["name"], ACTIVE_LABEL if row["is_active"] else DEFAULT_LABEL)
 
 
 def theme_with_events(pk: int) -> Theme | None:
@@ -314,6 +348,7 @@ def theme_payload(theme: Theme | None) -> dict:
         "tips": theme.tip_list if theme else [],
         "accent": theme.accent if theme else "",
         "cover": cover_url(theme_cover(theme)),
+        "level_sound": sound_url(theme.level_sound) if theme else None,
         "events": events,
     }
 

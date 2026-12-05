@@ -21,7 +21,13 @@ from live import actions, themes
 from live.models import BlindTimer, EventKind, OverlayStyle, Theme, ThemeEvent
 from live.tests.conftest import key, seat
 from live.tests.test_browser import assert_clean, assert_touch_targets
-from live.tests.test_browser_timer import LAPTOP, fast_sync, laptop, running  # noqa: F401
+from live.tests.test_browser_timer import (  # noqa: F401
+    LAPTOP,
+    RECORD_OSCILLATORS,
+    fast_sync,
+    laptop,
+    running,
+)
 from live.tests.test_browser_timer import timed_game as timer_game
 
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -30,11 +36,15 @@ expect = sync_api.expect
 pytestmark = pytest.mark.django_db(transaction=True)
 
 # Records every theme sound (Web Audio buffer source) that started: whether it loops, when it was
-# told to stop (seconds after the call: the fade) and whether it ended.
+# told to stop (seconds after the call: the fade) and whether it ended. The gong's 30 ms noise
+# strike is a buffer source too: too short to be a theme sound, so it is left out.
 RECORD_SOUNDS = """
 window.sounds = [];
 const start = AudioBufferSourceNode.prototype.start;
 AudioBufferSourceNode.prototype.start = function (...args) {
+  if (this.buffer && this.buffer.duration <= 0.05) {
+    return start.apply(this, args);
+  }
   const entry = { loop: this.loop, stop: null, ended: false };
   window.sounds.push(entry);
   this.recorded = entry;
@@ -656,8 +666,9 @@ def test_theme_admin_plays_the_selected_sound(laptop):  # noqa: F811
     ThemeEvent.objects.create(theme=created, kind=EventKind.WINNER)
     page = laptop(reverse("admin:live_theme_change", args=[created.pk]))
     page.wait_for_load_state("networkidle")
-    players = page.locator("audio[data-sound-player]")
+    players = page.locator('audio[data-sound-player=""]')  # the event rows' players
     selects = page.locator("select[name$='-sound']")
+    level_player = page.locator('audio[data-sound-player="level"]')
 
     assert players.nth(0).get_attribute("src") == themes.sound_url(gong)
     expect(players.nth(1)).to_be_hidden()
@@ -669,6 +680,14 @@ def test_theme_admin_plays_the_selected_sound(laptop):  # noqa: F811
     expect(players.nth(0)).to_be_hidden()
     assert players.nth(0).get_attribute("src") is None
     assert page.locator("input[name$='-upload']").count() == 0
+
+    # The level change sound: its own select and player, outside the event rows.
+    expect(level_player).to_be_hidden()
+    page.locator("select[name=level_sound]").select_option(str(bell.pk))
+    expect(level_player).to_be_visible()
+    assert level_player.get_attribute("src") == themes.sound_url(bell)
+    assert players.nth(1).get_attribute("src") == themes.sound_url(bell)  # rows untouched
+    expect(page.locator("body")).to_contain_text("не задан · играет встроенный гонг")
 
     # The cover input: the browser's button drawn like Unfold's secondary button.
     button = page.locator("input[name=cover]").evaluate(
@@ -737,6 +756,177 @@ def test_preview_sounds(browser, live_server, admin_user, client):
         page.locator('[data-preview-kind="break"]').click()  # the break off again
         until(page, "window.sounds[1].stop !== null", timeout=3000)
         assert faded(sounds(page)[1])
+        assert_clean(page)
+    finally:
+        context.close()
+
+
+def test_winner_sound_stops_when_the_winner_goes(browser, live_server):
+    sound = themes.store_sound("fanfare.wav", wav(5), "audio/wav")
+    theme(
+        bust_itm={"title": "Призёр", "caption": "{name}", "seconds": 1},
+        winner={"title": "Победитель", "caption": "{name}", "seconds": 0, "sound": sound},
+    )
+    game, results = table()
+    page = sound_page(browser, live_server, tablo_url(game))
+    try:
+        action = bust(game, results[0])
+        expect(page.locator("[data-overlay-title]")).to_have_text("Победитель", timeout=4000)
+        until(page, "window.sounds.length === 1", timeout=4000)
+        assert sounds(page)[0]["stop"] is None
+
+        actions.undo(action.pk, None)  # two players in again: the winner screen goes
+        expect(overlay(page)).to_be_hidden(timeout=4000)
+        until(page, "window.sounds[0].stop !== null", timeout=3000)
+        assert faded(sounds(page)[0])
+        assert_clean(page)
+    finally:
+        page.context.close()
+
+
+def test_theme_level_sound_replaces_the_gong(browser, live_server):
+    sound = themes.store_sound("level.wav", wav(0.5), "audio/wav")
+    Theme.objects.create(name="Проверочная", is_active=True, level_sound=sound)
+    game, _ = table()
+    running(game, left_seconds=2)
+    context = browser.new_context(**LAPTOP)
+    context.add_init_script(COLLECT_CSP_VIOLATIONS)
+    context.add_init_script(RECORD_SOUNDS)
+    context.add_init_script(RECORD_OSCILLATORS)
+    page = context.new_page()
+    try:
+        page.goto(live_server.url + tablo_url(game))
+        page.mouse.click(5, 5)  # sound on
+        expect(page.locator("[data-level-line]")).to_contain_text("Уровень 2", timeout=5000)
+        until(page, "window.sounds.length === 1", timeout=3000)
+        (entry,) = sounds(page)
+        assert not entry["loop"]
+        assert page.evaluate("window.oscillators.length") == 0  # no gong beside it
+        assert_clean(page)
+    finally:
+        context.close()
+
+
+def test_default_theme_plays_when_none_is_active(laptop, fast_sync):  # noqa: F811
+    default = Theme.objects.create(name="Клубная", is_default=True)
+    ThemeEvent.objects.create(
+        theme=default, kind=EventKind.BUST, title="Клубный", caption="{name}", seconds=1
+    )
+    game, results = table(*MORE[:4])  # six players, 3 paid: places 6 and 5 are plain busts
+    page = laptop(tablo_url(game), signed_in=False)
+
+    bust(game, results[0])
+    expect(page.locator("[data-overlay-title]")).to_have_text("Клубный", timeout=4000)
+
+    # A theme night switched on wins over the default, as a whole.
+    theme(bust={"title": "Вечерний", "caption": "{name}", "seconds": 1})
+    page.wait_for_timeout(1500)
+    bust(game, results[1])
+    expect(page.locator("[data-overlay-title]")).to_have_text("Вечерний", timeout=6000)
+    assert_clean(page)
+
+
+def test_preview_plays_the_level_sound(browser, live_server, admin_user, client):
+    sound = themes.store_sound("level.wav", wav(0.5), "audio/wav")
+    created = Theme.objects.create(name="Проверочная", level_sound=sound)
+    plain = Theme.objects.create(name="Без гонга")
+    client.force_login(admin_user)
+    context = browser.new_context(**LAPTOP)
+    context.add_cookies(
+        [{"name": "sessionid", "value": client.cookies["sessionid"].value, "url": live_server.url}]
+    )
+    context.add_init_script(COLLECT_CSP_VIOLATIONS)
+    context.add_init_script(RECORD_SOUNDS)
+    context.add_init_script(RECORD_OSCILLATORS)
+    page = context.new_page()
+    try:
+        page.goto(live_server.url + reverse("live:theme_preview", args=[created.pk]))
+        page.mouse.click(5, 5)
+        page.locator('[data-preview-kind="level"]').click()
+        until(page, "window.sounds.length === 1", timeout=3000)
+        assert page.evaluate("window.oscillators.length") == 0
+
+        page.goto(live_server.url + reverse("live:theme_preview", args=[plain.pk]))
+        page.mouse.click(5, 5)
+        page.locator('[data-preview-kind="level"]').click()
+        until(page, "window.oscillators.length >= 7", timeout=3000)
+        assert_clean(page)
+    finally:
+        context.close()
+
+
+def sound_context(browser, live_server, client, admin_user=None):
+    """A laptop context recording buffer sources and oscillators, signed in when given a user."""
+    context = browser.new_context(**LAPTOP)
+    if admin_user is not None:
+        client.force_login(admin_user)
+        session = client.cookies["sessionid"].value
+        context.add_cookies([{"name": "sessionid", "value": session, "url": live_server.url}])
+    context.add_init_script(COLLECT_CSP_VIOLATIONS)
+    context.add_init_script(RECORD_SOUNDS)
+    context.add_init_script(RECORD_OSCILLATORS)
+    return context
+
+
+def test_failed_level_sound_falls_back_to_the_gong_and_retries(browser, live_server, client):
+    sound = themes.store_sound("level.wav", wav(0.5), "audio/wav")
+    Theme.objects.create(name="Проверочная", is_active=True, level_sound=sound)
+    game, _ = table()
+    running(game, left_seconds=3)
+    context = sound_context(browser, live_server, client)
+    page = context.new_page()
+    fetches = []
+
+    def broken(route):
+        fetches.append(route.request.url)
+        route.fulfill(status=500, body="")
+
+    page.route(f"**{themes.sound_url(sound)}", broken)
+    try:
+        page.goto(live_server.url + tablo_url(game))
+        page.mouse.click(5, 5)  # sound on
+        line = page.locator("[data-level-line]")
+        expect(line).to_contain_text("Уровень 2", timeout=5000)
+        until(page, "window.oscillators.length >= 7", timeout=3000)  # the gong instead
+        assert sounds(page) == []
+        tried = len(fetches)
+        assert tried >= 2  # the preload, then the level change tried again
+
+        page.wait_for_timeout(2500)  # syncs preload the theme: a failed file is not refetched
+        assert len(fetches) == tried
+
+        gongs = page.evaluate("window.oscillators.length")
+        running(game, left_seconds=2, position=2)
+        expect(line).not_to_contain_text("Уровень 2", timeout=5000)
+        until(page, f"window.oscillators.length >= {gongs + 7}", timeout=3000)
+        assert len(fetches) == tried + 1  # the next level change fetched it again
+        assert_clean(page)
+    finally:
+        context.close()
+
+
+def test_pause_cancels_a_level_sound_still_loading(browser, live_server, client, admin_user):
+    sound = themes.store_sound("level.wav", wav(0.5), "audio/wav")
+    Theme.objects.create(name="Проверочная", is_active=True, level_sound=sound)
+    game, _ = table()
+    running(game, left_seconds=3)
+    context = sound_context(browser, live_server, client, admin_user)
+    page = context.new_page()
+    held = []
+    page.route(f"**{themes.sound_url(sound)}", lambda route: held.append(route))
+    try:
+        page.goto(live_server.url + reverse("live:tablo", args=[game.pk]))
+        page.mouse.click(5, 5)  # sound on
+        expect(page.locator("[data-level-line]")).to_contain_text("Уровень 2", timeout=5000)
+        page.locator('[data-act="toggle"]').click()  # pause while the file is still loading
+        expect(page.locator("[data-paused-stamp]")).to_be_visible(timeout=3000)
+        assert held  # the file never arrived
+
+        for route in held:
+            route.continue_()
+        page.wait_for_timeout(2500)  # past the wait for the file: no gong either
+        assert sounds(page) == []
+        assert page.evaluate("window.oscillators.length") == 0
         assert_clean(page)
     finally:
         context.close()

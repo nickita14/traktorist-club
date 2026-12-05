@@ -1890,14 +1890,38 @@
   }
 
   /* The blind timer display (табло): a laptop at the table, landscape. Sizes follow the
-     viewport: the time is about 230px tall at 1280 wide. */
+     viewport: the time is about 230px tall at 1280 wide. Dark "felt" (tokens.css, display only)
+     so a screen in a dim room does not glare; the board's colors are the --tablo-* variables
+     below, which the last minute (.tablo-last-minute) turns red in one place. */
   .tablo {
+    --tablo-bg: var(--felt);
+    --tablo-text: var(--paper);
+    --tablo-muted: var(--felt-muted);
+    --tablo-line: var(--felt-rule);
+    --tablo-dim: var(--felt-muted);
+    --tablo-track: var(--felt-rule);
+    --tablo-fill: var(--paper);
+    --tablo-stamp-bg: var(--accent);
+    --tablo-stamp-text: var(--paper);
     display: flex;
     flex-direction: column;
     min-height: 100vh;
     padding: 1.5vw 2.5vw;
-    background: var(--paper);
-    color: var(--ink);
+    background: var(--tablo-bg);
+    color: var(--tablo-text);
+  }
+
+  /* The last minute of a level (live.clock.Clock.last_minute, never on a break): the stamp red
+     with paper text. An instant switch, no animation. The band and headline overlays, later in
+     this file, still set their own page tint over it. */
+  .tablo.tablo-last-minute {
+    --tablo-bg: var(--accent);
+    --tablo-muted: var(--paper);
+    --tablo-line: color-mix(in srgb, var(--paper) 35%, var(--accent));
+    --tablo-dim: color-mix(in srgb, var(--paper) 70%, var(--accent));
+    --tablo-track: color-mix(in srgb, var(--ink) 45%, var(--accent));
+    --tablo-stamp-bg: var(--paper);
+    --tablo-stamp-text: var(--accent);
   }
 
   .tablo-head {
@@ -1906,7 +1930,7 @@
     align-items: baseline;
     gap: 0.5rem 2rem;
     padding-bottom: 0.75vw;
-    border-bottom: 3px double var(--ink);
+    border-bottom: 3px double var(--tablo-line);
     font-family: var(--font-stack-head);
     font-size: clamp(1rem, 1.6vw, 1.75rem);
     letter-spacing: var(--tracking-label);
@@ -1921,8 +1945,9 @@
   .tablo-offline {
     margin-left: auto;
     padding: 0 0.5rem;
-    border: 1px solid var(--accent);
-    color: var(--accent);
+    border: 1px solid var(--paper);
+    background: var(--accent);
+    color: var(--paper);
     font-size: 0.75em;
   }
 
@@ -1937,7 +1962,7 @@
   .tablo-level,
   .tablo-label,
   .tablo-facts dt {
-    color: var(--muted);
+    color: var(--tablo-muted);
     font-family: var(--font-stack-head);
     letter-spacing: var(--tracking-caps);
     text-transform: uppercase;
@@ -1959,7 +1984,7 @@
   }
 
   .tablo-is-paused .tablo-clock {
-    color: var(--faint);
+    color: var(--tablo-dim);
   }
 
   .tablo-stamp {
@@ -1968,7 +1993,9 @@
     left: 50%;
     padding: 0.5vw 2vw;
     border-width: 0.6vw;
-    background: color-mix(in srgb, var(--paper) 80%, transparent);
+    border-color: var(--tablo-stamp-text);
+    background: var(--tablo-stamp-bg);
+    color: var(--tablo-stamp-text);
     font-size: min(7vw, 14vh);
     transform: translate(-50%, -50%) rotate(-8deg);
   }
@@ -1977,32 +2004,37 @@
     display: none;
   }
 
+  /* The level's time, thick enough to read across the room; square ends. */
   .tablo-progress {
     display: block;
     width: 100%;
-    height: 4px;
+    height: clamp(12px, 2.4vh, 28px);
     margin-block: 1vw 1.5vw;
     border: 0;
+    border-radius: 0;
     appearance: none;
-    background: var(--rule);
-    color: var(--ink);
+    background: var(--tablo-track);
+    color: var(--tablo-fill);
   }
 
   .tablo-progress::-webkit-progress-bar {
-    background: var(--rule);
+    border-radius: 0;
+    background: var(--tablo-track);
   }
 
   .tablo-progress::-webkit-progress-value {
-    background: var(--ink);
+    border-radius: 0;
+    background: var(--tablo-fill);
   }
 
   .tablo-progress::-moz-progress-bar {
-    background: var(--ink);
+    border-radius: 0;
+    background: var(--tablo-fill);
   }
 
   .tablo-blinds {
-    border-top: 1px solid var(--ink);
-    border-bottom: 1px solid var(--ink);
+    border-top: 1px solid var(--tablo-line);
+    border-bottom: 1px solid var(--tablo-line);
   }
 
   .tablo-now,
@@ -2025,14 +2057,9 @@
     font-size: clamp(0.875rem, 1.3vw, 1.5rem);
   }
 
-  .tablo-ante {
-    color: var(--ink);
-    font-size: 0.45em;
-  }
-
   .tablo-next {
-    border-top: 1px solid var(--rule);
-    color: var(--muted);
+    border-top: 1px solid var(--tablo-line);
+    color: var(--tablo-muted);
     font-size: min(3.2vw, 6.5vh);
   }
 
@@ -2043,13 +2070,13 @@
 
   .tablo-break .tablo-now > span:last-child {
     width: 100%;
-    color: var(--muted);
+    color: var(--tablo-muted);
     font-size: 0.4em;
   }
 
   .tablo-note {
     margin-top: 1vw;
-    color: var(--muted);
+    color: var(--tablo-muted);
     font-size: clamp(1rem, 1.6vw, 1.75rem);
     font-style: italic;
   }
@@ -2059,12 +2086,12 @@
     flex-direction: column;
     gap: 1.5vw;
     padding-left: 2vw;
-    border-left: 1px solid var(--rule);
+    border-left: 1px solid var(--tablo-line);
   }
 
   .tablo-facts > div {
     padding-block: 0.75vw;
-    border-bottom: 1px solid var(--rule);
+    border-bottom: 1px solid var(--tablo-line);
   }
 
   .tablo-facts dt {
@@ -2078,7 +2105,7 @@
   }
 
   .tablo-sub {
-    color: var(--muted);
+    color: var(--tablo-muted);
     font-size: clamp(0.875rem, 1.3vw, 1.5rem);
   }
 
@@ -2086,6 +2113,19 @@
     display: grid;
     gap: 0.75rem;
     margin-top: auto;
+  }
+
+  /* The organizer's buttons on felt: paper outlines, the main one filled. */
+  .tablo .btn {
+    border-color: var(--paper);
+    background: var(--tablo-bg);
+    color: var(--paper);
+  }
+
+  .tablo .btn:active,
+  .tablo .btn-primary {
+    background: var(--paper);
+    color: var(--tablo-bg);
   }
 
   .tablo-controls .btn {
@@ -2105,8 +2145,13 @@
 
   .tablo-message {
     min-height: 1.5em;
-    color: var(--accent);
     font-size: var(--text-sm);
+  }
+
+  .tablo-message:not(:empty) {
+    padding: 0.25rem 0.5rem;
+    background: var(--accent);
+    color: var(--paper);
   }
 
   .tablo-sound {
@@ -2115,9 +2160,9 @@
     left: 50%;
     min-height: 2.75rem;
     padding: 0.5rem 1.25rem;
-    border: 1px solid var(--ink);
-    background: var(--surface);
-    color: var(--ink);
+    border: 1px solid var(--felt-muted);
+    background: var(--felt);
+    color: var(--paper);
     font-family: var(--font-stack-head);
     letter-spacing: var(--tracking-label);
     text-transform: uppercase;
@@ -3251,8 +3296,8 @@
 
   .tablo-overlay-stamp .tablo-overlay-note {
     padding-top: 1.5vh;
-    border-top: 1px solid var(--ink);
-    color: var(--muted);
+    border-top: 1px solid var(--felt-rule);
+    color: var(--felt-muted);
   }
 
   /* band and headline: the board goes grey or dim, a dark band carries a big caption. */
@@ -3264,13 +3309,11 @@
     filter: brightness(0.55);
   }
 
-  /* The paper is the page's own background, which a filter on the board does not reach. */
-  .tablo.tablo-overlay-band {
-    background: color-mix(in srgb, var(--paper) 40%, var(--ink));
-  }
-
+  /* The felt (or the last minute's red) is the page's own background, which a filter on the
+     board does not reach. */
+  .tablo.tablo-overlay-band,
   .tablo.tablo-overlay-headline {
-    background: color-mix(in srgb, var(--paper) 55%, var(--ink));
+    background: color-mix(in srgb, var(--felt) 60%, var(--ink));
   }
 
   :is(.tablo-overlay-band, .tablo-overlay-headline) .tablo-overlay-box {
@@ -3324,6 +3367,7 @@
     width: 100%;
     padding: 2.5vh 3vw;
     border-top: 0.6vh solid var(--poster-red);
+    outline: 1px solid var(--felt-rule);
     background: var(--ink);
     color: var(--paper);
     text-align: left;
@@ -3446,6 +3490,13 @@
     white-space: nowrap;
   }
 
+  /* The break's own bar under its clock: paper on felt-rule whatever the theme's accent. */
+  .tablo-break-screen-progress {
+    --tablo-track: var(--felt-rule);
+    --tablo-fill: var(--paper);
+    margin-block: 2vh 3vh;
+  }
+
   .tablo-break-screen-next {
     color: var(--rule);
     font-family: var(--font-stack-head);
@@ -3543,6 +3594,11 @@
     font-size: calc(24 * var(--break-px));
   }
 
+  .tablo-break-screen-split .tablo-break-screen-progress {
+    height: calc(18 * var(--break-px));
+    margin-block: calc(16 * var(--break-px)) calc(20 * var(--break-px));
+  }
+
   .tablo-break-screen-split .tablo-tip {
     order: 1;
     align-self: stretch;
@@ -3611,8 +3667,9 @@
     align-items: center;
     gap: 0.5rem;
     padding: 0.5rem 2.5vw;
-    border-bottom: 1px solid var(--ink);
-    background: var(--surface);
+    border-bottom: 1px solid var(--felt-rule);
+    background: var(--felt);
+    color: var(--paper);
     font-family: var(--font-stack-head);
   }
 
@@ -3627,7 +3684,7 @@
     flex-basis: 100%;
     min-height: 1.25em;
     margin: 0;
-    color: var(--muted);
+    color: var(--felt-muted);
     font-size: var(--text-sm);
   }
 

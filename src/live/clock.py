@@ -16,6 +16,8 @@ from dataclasses import dataclass
 
 # The current level's blinds can be fixed while paused or this long after it started.
 BLINDS_FIX_WINDOW = datetime.timedelta(minutes=1)
+# The display turns red for the last minute of a level (not of a break).
+LAST_MINUTE_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -114,6 +116,14 @@ class Clock:
     def progress_seconds(self) -> int:
         """Seconds into the level for its progress bar, within 0..duration."""
         return self.duration_seconds - min(self.remaining_seconds, self.duration_seconds)
+
+    @property
+    def last_minute(self) -> bool:
+        """A level (not a break) that has not run out is in its last minute; paused counts."""
+        remaining = self.remaining.total_seconds()
+        return (
+            not self.current.is_break and not self.finished and 0 < remaining <= LAST_MINUTE_SECONDS
+        )
 
     @property
     def fix_blinds_open(self) -> bool:

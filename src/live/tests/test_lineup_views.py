@@ -206,8 +206,9 @@ class TestLineupScreen:
         def check(players):
             game = lineup_game(SeasonKind.TOUR)
             seat(game, *(f"Игрок {players} {i}" for i in range(players)))
-            # session, user, organizer check; game, results, totals, number, candidates
-            with django_assert_num_queries(8):
+            # session, user, organizer check; game, results, totals, number, candidates; the
+            # effective theme (live.themes.effective_theme_label, tournaments only)
+            with django_assert_num_queries(9):
                 assert org.get(reverse("live:board", args=[game.pk])).status_code == 200
             game.delete()
             game.season.delete()
@@ -220,8 +221,8 @@ class TestLineupScreen:
         game, _ = lineup
         for name in ("Ion Ceban", "Ivan Rusu", "Иван Петров", "Ștefan Ţurcanu"):
             make_player(name)
-        # The same 8 as above: the search runs in Python over the one candidates query.
-        with django_assert_num_queries(8):
+        # The same 9 as above: the search runs in Python over the one candidates query.
+        with django_assert_num_queries(9):
             assert org.get(reverse("live:board", args=[game.pk]), {"q": query}).status_code == 200
 
     def test_search_keeps_the_limits(self, org, lineup):

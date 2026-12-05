@@ -2,9 +2,9 @@ import hashlib
 
 from django import forms
 from django.contrib import admin
-from django.db.models import Count
+from django.db.models import Count, Prefetch
 from django.shortcuts import redirect
-from django.utils.html import format_html
+from django.utils.html import format_html, format_html_join
 from django.utils.safestring import mark_safe
 from unfold.admin import ModelAdmin, TabularInline
 from unfold.contrib.filters.admin import ChoicesDropdownFilter
@@ -17,7 +17,7 @@ from unfold.widgets import (
 
 from club.admin import number, number_cell
 from live import themes
-from live.models import LiveAction, Theme, ThemeCover, ThemeEvent, ThemeSound
+from live.models import EventKind, LiveAction, Theme, ThemeCover, ThemeEvent, ThemeSound
 
 
 @admin.register(LiveAction)
@@ -80,8 +80,15 @@ def file_info(content_type_label: str, size: int) -> str:
 
 
 class SoundSelect(UnfoldAdminSelectWidget):
-    """The event row's sound select: each option carries its sound's URL, so
-    assets/js/admin-theme-sounds.js can play the selected sound before the row is saved."""
+    """A sound select (event rows, the theme's level sound): each option carries its sound's URL,
+    so assets/js/admin-theme-sounds.js can play the selected sound before the row is saved.
+
+    The select is marked ``data-sound-select``: empty for an event row (its player is in the same
+    row), else the name of its player (``audio[data-sound-player="<name>"]``) elsewhere on the
+    page."""
+
+    def __init__(self, attrs=None, choices=(), player=""):
+        super().__init__({"data-sound-select": player, **(attrs or {})}, choices)
 
     def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
         option = super().create_option(name, value, label, selected, index, subindex, attrs)
@@ -126,18 +133,57 @@ class ThemeEventInline(TabularInline):
     @display(description="прослушать")
     def heard(self, obj):
         # Always rendered (hidden without a sound): the script points it at the selected sound.
-        sound = obj.sound if obj and obj.sound_id else None
-        if sound is None:
-            return mark_safe(
-                '<audio controls preload="none" data-sound-player aria-label="Прослушать" hidden>'
-                "</audio>"
-            )
+        return sound_player(obj.sound if obj and obj.sound_id else None)
+
+
+# The level sound's player on the theme form (see SoundSelect).
+LEVEL_PLAYER = "level"
+
+
+def sound_player(sound: ThemeSound | None, name: str = "") -> str:
+    """The "прослушать" player a sound select drives; always rendered, hidden without a sound."""
+    marker = format_html(' data-sound-player="{}"', name) if name else " data-sound-player"
+    if sound is None:
         return format_html(
-            '<audio controls preload="none" data-sound-player src="{}" '
-            'aria-label="Прослушать: {}"></audio>',
-            themes.sound_url(sound),
-            sound.name,
+            '<audio controls preload="none"{} aria-label="Прослушать" hidden></audio>', marker
         )
+    return format_html(
+        '<audio controls preload="none"{} src="{}" aria-label="Прослушать: {}"></audio>',
+        marker,
+        themes.sound_url(sound),
+        sound.name,
+    )
+
+
+def winner_row(theme: Theme) -> ThemeEvent | None:
+    """The theme's winner row (prefetched by ThemeAdmin.get_queryset, else one query)."""
+    rows = getattr(theme, "winner_rows", None)
+    if rows is None:
+        rows = list(
+            theme.events.filter(kind=EventKind.WINNER).select_related("sound").defer("sound__data")
+        )
+    return rows[0] if rows else None
+
+
+def sound_slots(theme: Theme) -> list[tuple[str, str]]:
+    """What the theme plays at a level change and for the winner, in words."""
+    if theme.level_sound_id:
+        level = theme.level_sound.name
+    else:
+        level = "не задан · играет встроенный гонг"
+    row = winner_row(theme)
+    if row is not None and not row.enabled:
+        winner = "событие выключено"
+    elif row is not None and row.sound_id:
+        winner = row.sound.name
+    else:
+        # No row: the club's plain winner announcement, which has no sound.
+        winner = "не задан · победитель без звука"
+    return [("Смена уровня", level), ("Победитель", winner)]
+
+
+def sound_slot_lines(theme: Theme) -> str:
+    return format_html_join(mark_safe("<br>"), "{}: {}", sound_slots(theme))
 
 
 class ThemeForm(forms.ModelForm):
@@ -153,14 +199,18 @@ class ThemeForm(forms.ModelForm):
 
     class Meta:
         model = Theme
-        fields = ["name", "is_active", "accent", "tips"]
+        fields = ["name", "is_active", "is_default", "accent", "tips", "level_sound"]
         widgets = {
-            "accent": UnfoldAdminTextInputWidget(attrs={"placeholder": "#F2B630", "size": 8})
+            "accent": UnfoldAdminTextInputWidget(attrs={"placeholder": "#F2B630", "size": 8}),
+            "level_sound": SoundSelect(player=LEVEL_PLAYER),
         }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._cover = None
+        if "level_sound" in self.fields:
+            field = self.fields["level_sound"]
+            field.help_text = f"{field.help_text} Звуки загружаются на странице «Звуки»."
 
     def clean_cover(self):
         upload = self.cleaned_data.get("cover")
@@ -187,29 +237,45 @@ class ThemeAdmin(ModelAdmin):
     """A theme night: captions, presets, sounds and the break screen for the display (табло)."""
 
     form = ThemeForm
-    list_display = ["name", "is_active", "events_count", "updated_at"]
+    list_display = ["name", "is_active", "is_default", "events_count", "sounds", "updated_at"]
     search_fields = ["name"]
     search_help_text = "Название тематики"
-    readonly_fields = ["accent_swatch", "cover_shown"]
+    readonly_fields = ["accent_swatch", "cover_shown", "level_heard", "sound_summary"]
     inlines = [ThemeEventInline]
     actions_detail = ["preview"]
 
     def get_queryset(self, request):
+        winner = (
+            ThemeEvent.objects.filter(kind=EventKind.WINNER)
+            .select_related("sound")
+            .defer("sound__data")
+        )
         return (
             super()
             .get_queryset(request)
-            .select_related("cover")
-            .defer("cover__data")
+            .select_related("cover", "level_sound")
+            .defer("cover__data", "level_sound__data")
+            .prefetch_related(Prefetch("events", queryset=winner, to_attr="winner_rows"))
             .annotate(events_count=Count("events"))
         )
 
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "level_sound":
+            kwargs["queryset"] = ThemeSound.objects.defer("data")
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
     def get_fields(self, request, obj=None):
-        fields = ["name", "is_active", "tips", "accent"]
+        fields = ["name", "is_active", "is_default", "tips", "accent"]
         if obj is not None and obj.accent:
             fields.append("accent_swatch")
         if themes.theme_cover(obj) is not None:
-            return [*fields, "cover_shown", "cover", "remove_cover"]
-        return [*fields, "cover"]
+            fields += ["cover_shown", "cover", "remove_cover"]
+        else:
+            fields.append("cover")
+        fields += ["level_sound", "level_heard"]
+        if obj is not None:
+            fields.append("sound_summary")
+        return fields
 
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
@@ -218,6 +284,19 @@ class ThemeAdmin(ModelAdmin):
     @display(description="событий", ordering="events_count", **number)
     def events_count(self, obj):
         return number_cell(obj.events_count)
+
+    @display(description="звуки")
+    def sounds(self, obj):
+        return sound_slot_lines(obj)
+
+    @display(description="прослушать")
+    def level_heard(self, obj):
+        sound = obj.level_sound if obj is not None and obj.level_sound_id else None
+        return sound_player(sound, LEVEL_PLAYER)
+
+    @display(description="звуки тематики")
+    def sound_summary(self, obj):
+        return sound_slot_lines(obj)
 
     @display(description="цвет")
     def accent_swatch(self, obj):
@@ -302,7 +381,13 @@ class ThemeSoundAdmin(ModelAdmin):
     readonly_fields = ["heard", "file_shown"]
 
     def get_queryset(self, request):
-        return super().get_queryset(request).defer("data").annotate(uses=Count("events"))
+        # Event rows plus themes that play it at a level change (distinct: two joins).
+        return (
+            super()
+            .get_queryset(request)
+            .defer("data")
+            .annotate(uses=Count("events", distinct=True) + Count("level_themes", distinct=True))
+        )
 
     def get_fields(self, request, obj=None):
         return ["name", "heard", "file_shown", "upload"] if obj else ["name", "upload"]
@@ -311,7 +396,7 @@ class ThemeSoundAdmin(ModelAdmin):
     def size_kb(self, obj):
         return number_cell(max(round(obj.size / 1024), 1))
 
-    @display(description="в событиях", ordering="uses", **number)
+    @display(description="используется", ordering="uses", **number)
     def uses(self, obj):
         return number_cell(obj.uses)
 

@@ -34,6 +34,7 @@
       {% endif %}
       <p class="phase-note"><a class="btn-link inline-flex items-center" href="{% url 'live:blinds' game.pk %}">Подключить таймер блайндов</a></p>
     {% endif %}
+    {% include "live/_theme_line.html" %}
   </div>
 
   <dl class="stat-strip stat-strip-3 mt-4">
