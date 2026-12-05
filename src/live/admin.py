@@ -17,7 +17,15 @@ from unfold.widgets import (
 
 from club.admin import number, number_cell
 from live import themes
-from live.models import EventKind, LiveAction, Theme, ThemeCover, ThemeEvent, ThemeSound
+from live.models import (
+    EventKind,
+    LiveAction,
+    Theme,
+    ThemeCover,
+    ThemeEvent,
+    ThemeProgressIcon,
+    ThemeSound,
+)
 
 
 @admin.register(LiveAction)
@@ -61,6 +69,9 @@ class LiveActionAdmin(ModelAdmin):
 
 SOUND_HELP = "mp3, ogg или wav, до 1 МБ."
 COVER_HELP = "jpg, png или webp, до 3 МБ. Без обложки экран перерыва как обычно."
+PROGRESS_ICON_HELP = (
+    "Едет по полосе прогресса на табло. Пусто: трактор. png или webp с прозрачным фоном, до 512 КБ."
+)
 
 
 def listen(sound: ThemeSound | None) -> str:
@@ -128,6 +139,7 @@ class ThemeEventInline(TabularInline):
         if db_field.name == "sound":
             kwargs["queryset"] = ThemeSound.objects.defer("data")
             kwargs["widget"] = SoundSelect
+            kwargs["empty_label"] = "Без звука"
         return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
     @display(description="прослушать")
@@ -196,6 +208,15 @@ class ThemeForm(forms.ModelForm):
     remove_cover = forms.BooleanField(
         label="Убрать обложку", required=False, widget=UnfoldBooleanSwitchWidget
     )
+    progress_icon = forms.FileField(
+        label="Значок прогресса",
+        required=False,
+        help_text=PROGRESS_ICON_HELP,
+        widget=forms.FileInput(attrs={"accept": ".png,.webp"}),
+    )
+    remove_progress_icon = forms.BooleanField(
+        label="Убрать значок", required=False, widget=UnfoldBooleanSwitchWidget
+    )
 
     class Meta:
         model = Theme
@@ -208,8 +229,10 @@ class ThemeForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._cover = None
+        self._progress_icon = None
         if "level_sound" in self.fields:
             field = self.fields["level_sound"]
+            field.empty_label = "Встроенный гонг"
             field.help_text = f"{field.help_text} Звуки загружаются на странице «Звуки»."
 
     def clean_cover(self):
@@ -218,18 +241,30 @@ class ThemeForm(forms.ModelForm):
             self._cover = themes.read_cover(upload)
         return upload
 
+    def clean_progress_icon(self):
+        upload = self.cleaned_data.get("progress_icon")
+        if upload:
+            self._progress_icon = themes.read_progress_icon(upload)
+        return upload
+
     def clean(self):
         cleaned = super().clean()
         if self._cover is not None and cleaned.get("remove_cover"):
             self.add_error("remove_cover", "Либо новая обложка, либо убрать.")
+        if self._progress_icon is not None and cleaned.get("remove_progress_icon"):
+            self.add_error("remove_progress_icon", "Либо новый значок, либо убрать.")
         return cleaned
 
-    def save_cover(self, theme: Theme) -> None:
-        """Called after the theme is saved: the cover row needs its pk."""
+    def save_files(self, theme: Theme) -> None:
+        """Called after the theme is saved: the cover and progress icon rows need its pk."""
         if self._cover is not None:
             themes.store_cover(theme, *self._cover)
         elif self.cleaned_data.get("remove_cover"):
             ThemeCover.objects.filter(theme=theme).delete()
+        if self._progress_icon is not None:
+            themes.store_progress_icon(theme, self._progress_icon)
+        elif self.cleaned_data.get("remove_progress_icon"):
+            ThemeProgressIcon.objects.filter(theme=theme).delete()
 
 
 @admin.register(Theme)
@@ -240,7 +275,13 @@ class ThemeAdmin(ModelAdmin):
     list_display = ["name", "is_active", "is_default", "events_count", "sounds", "updated_at"]
     search_fields = ["name"]
     search_help_text = "Название тематики"
-    readonly_fields = ["accent_swatch", "cover_shown", "level_heard", "sound_summary"]
+    readonly_fields = [
+        "accent_swatch",
+        "cover_shown",
+        "progress_icon_shown",
+        "level_heard",
+        "sound_summary",
+    ]
     inlines = [ThemeEventInline]
     actions_detail = ["preview"]
 
@@ -253,8 +294,8 @@ class ThemeAdmin(ModelAdmin):
         return (
             super()
             .get_queryset(request)
-            .select_related("cover", "level_sound")
-            .defer("cover__data", "level_sound__data")
+            .select_related("cover", "progress_icon", "level_sound")
+            .defer("cover__data", "progress_icon__data", "level_sound__data")
             .prefetch_related(Prefetch("events", queryset=winner, to_attr="winner_rows"))
             .annotate(events_count=Count("events"))
         )
@@ -272,6 +313,10 @@ class ThemeAdmin(ModelAdmin):
             fields += ["cover_shown", "cover", "remove_cover"]
         else:
             fields.append("cover")
+        if themes.theme_progress_icon(obj) is not None:
+            fields += ["progress_icon_shown", "progress_icon", "remove_progress_icon"]
+        else:
+            fields.append("progress_icon")
         fields += ["level_sound", "level_heard"]
         if obj is not None:
             fields.append("sound_summary")
@@ -279,7 +324,7 @@ class ThemeAdmin(ModelAdmin):
 
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
-        form.save_cover(obj)
+        form.save_files(obj)
 
     @display(description="событий", ordering="events_count", **number)
     def events_count(self, obj):
@@ -317,6 +362,21 @@ class ThemeAdmin(ModelAdmin):
             'alt="Обложка тематики"></a><p>{info}</p>',
             url=themes.cover_url(cover),
             info=file_info(cover.get_content_type_display(), cover.size),
+        )
+
+    @display(description="текущий значок")
+    def progress_icon_shown(self, obj):
+        icon = themes.theme_progress_icon(obj)
+        if icon is None:
+            return ""
+        # On the display's felt, so a paper or white icon is seen as it will be.
+        return format_html(
+            '<img class="admin-progress-icon" src="{url}" alt="Значок прогресса">'
+            '<p>{info} · <span class="admin-num">{width}\u00d7{height}</span> px</p>',
+            url=themes.progress_icon_url(icon),
+            info=file_info(icon.get_content_type_display(), icon.size),
+            width=icon.width,
+            height=icon.height,
         )
 
     @action(description="Проверить на табло", url_path="preview", attrs={"target": "_blank"})

@@ -18,6 +18,7 @@ display sees the break on its own clock.
 import datetime
 import hashlib
 import string
+import struct
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -32,12 +33,14 @@ from live.models import (
     ActionKind,
     CoverType,
     EventKind,
+    IconType,
     LiveAction,
     OverlayStyle,
     SoundType,
     Theme,
     ThemeCover,
     ThemeEvent,
+    ThemeProgressIcon,
     ThemeSound,
 )
 
@@ -248,6 +251,167 @@ def cover_url(cover: ThemeCover | None) -> str | None:
     return None if cover is None else reverse("tablo_cover", args=[cover.sha256])
 
 
+# The progress icon (Значок прогресса): rides the display's level progress bar on the felt, so it
+# needs a transparent background. png or webp only (no SVG, like the cover); the format, the sides
+# and the transparency are read from the bytes with the standard library.
+
+PROGRESS_ICON_EXTENSIONS = {".png": IconType.PNG, ".webp": IconType.WEBP}
+PROGRESS_ICON_MIN_PX = 16
+PROGRESS_ICON_MAX_PX = 512
+# Width over height: from 1:2 (tall) to 4:1 (long, like the tractor).
+PROGRESS_ICON_MIN_ASPECT = 1 / 2
+PROGRESS_ICON_MAX_ASPECT = 4
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# PNG colour types with an alpha channel: grey + alpha, RGBA. Others need a tRNS chunk.
+PNG_ALPHA_TYPES = {4, 6}
+
+
+class ProgressIconFile(NamedTuple):
+    data: bytes
+    content_type: str
+    width: int
+    height: int
+
+
+class _NotAnImage(Exception):
+    """The bytes start like the format but their structure is broken."""
+
+
+class _ImageFacts(NamedTuple):
+    width: int
+    height: int
+    transparent: bool
+
+
+def _png_facts(data: bytes) -> _ImageFacts:
+    """Sides and transparency of a PNG: IHDR first, then the chunks up to the first IDAT (a
+    tRNS chunk before it makes a type without alpha transparent)."""
+    position = len(PNG_SIGNATURE)
+    if len(data) < position + 8 + 13 + 4:
+        raise _NotAnImage
+    length, kind = struct.unpack(">I4s", data[position : position + 8])
+    if kind != b"IHDR" or length != 13:
+        raise _NotAnImage
+    width, height, _depth, colour_type = struct.unpack(">IIBB", data[position + 8 : position + 18])
+    transparent = colour_type in PNG_ALPHA_TYPES
+    position += 8 + length + 4
+    # Walk the chunks to the image data: every length must stay inside the file.
+    while True:
+        if position + 8 > len(data):
+            raise _NotAnImage
+        length, kind = struct.unpack(">I4s", data[position : position + 8])
+        if position + 8 + length + 4 > len(data) or kind == b"IEND":
+            raise _NotAnImage
+        if kind == b"IDAT":
+            return _ImageFacts(width, height, transparent)
+        transparent = transparent or kind == b"tRNS"
+        position += 8 + length + 4
+
+
+def _webp_facts(data: bytes) -> _ImageFacts:
+    """Sides and transparency of a WebP from its first chunk (VP8X, VP8L or the lossy VP8)."""
+    if len(data) < 30:
+        raise _NotAnImage
+    chunk = data[12:16]
+    if chunk == b"VP8X":
+        transparent = bool(data[20] & 0x10)
+        width = int.from_bytes(data[24:27], "little") + 1
+        height = int.from_bytes(data[27:30], "little") + 1
+    elif chunk == b"VP8L":
+        if data[20] != 0x2F:
+            raise _NotAnImage
+        bits = int.from_bytes(data[21:25], "little")
+        width = (bits & 0x3FFF) + 1
+        height = ((bits >> 14) & 0x3FFF) + 1
+        transparent = bool(bits >> 28 & 1)
+    elif chunk == b"VP8 ":
+        # Lossy without the extended header: no alpha. The sides do not matter then.
+        return _ImageFacts(0, 0, False)
+    else:
+        raise _NotAnImage
+    return _ImageFacts(width, height, transparent)
+
+
+def check_progress_icon(data: bytes, name: str) -> ProgressIconFile:
+    """A progress icon's bytes checked against its file name; ValidationError (Russian) when the
+    format, size, transparency or sides are wrong. The bytes decide, never the name alone."""
+    extension = name[name.rfind(".") :].lower() if "." in name else ""
+    expected = PROGRESS_ICON_EXTENSIONS.get(extension)
+    if expected is None:
+        raise ValidationError("Значок: только png или webp.")
+    if not data:
+        raise ValidationError("Файл пустой.")
+    limit = settings.THEME_PROGRESS_ICON_MAX_BYTES
+    if len(data) > limit:
+        raise ValidationError(f"Значок больше {limit // 1024} КБ.")
+    not_it = f"Это не {expected.label}: файл не похож на картинку такого формата."
+    if sniff_cover(data[:16]) != expected:
+        raise ValidationError(not_it)
+    try:
+        facts = _png_facts(data) if expected == IconType.PNG else _webp_facts(data)
+    except _NotAnImage:
+        raise ValidationError(not_it) from None
+    if not facts.transparent:
+        raise ValidationError("Значок без прозрачного фона.")
+    sides = (facts.width, facts.height)
+    if not all(PROGRESS_ICON_MIN_PX <= side <= PROGRESS_ICON_MAX_PX for side in sides):
+        raise ValidationError(
+            f"Значок: от {PROGRESS_ICON_MIN_PX} до {PROGRESS_ICON_MAX_PX} px по каждой стороне."
+        )
+    if not PROGRESS_ICON_MIN_ASPECT <= facts.width / facts.height <= PROGRESS_ICON_MAX_ASPECT:
+        raise ValidationError("Значок слишком вытянутый: от 1:2 до 4:1.")
+    return ProgressIconFile(data, expected.value, facts.width, facts.height)
+
+
+def read_progress_icon(upload) -> ProgressIconFile:
+    """An uploaded progress icon, checked; ValidationError for a wrong one."""
+    limit = settings.THEME_PROGRESS_ICON_MAX_BYTES
+    too_big = f"Значок больше {limit // 1024} КБ."
+    name = upload.name or ""
+    extension = name[name.rfind(".") :].lower() if "." in name else ""
+    if extension not in PROGRESS_ICON_EXTENSIONS:
+        raise ValidationError("Значок: только png или webp.")
+    if upload.size is not None and upload.size > limit:
+        raise ValidationError(too_big)
+    data = bytearray()
+    for chunk in upload.chunks():
+        data += chunk
+        if len(data) > limit:
+            raise ValidationError(too_big)
+    return check_progress_icon(bytes(data), name)
+
+
+def store_progress_icon(theme: Theme, icon: ProgressIconFile) -> ThemeProgressIcon:
+    """Sets (or replaces) the theme's progress icon."""
+    row, _ = ThemeProgressIcon.objects.update_or_create(
+        theme=theme,
+        defaults={
+            "content_type": icon.content_type,
+            "size": len(icon.data),
+            "width": icon.width,
+            "height": icon.height,
+            "sha256": hashlib.sha256(icon.data).hexdigest(),
+            "data": icon.data,
+        },
+    )
+    return row
+
+
+def theme_progress_icon(theme: Theme | None) -> ThemeProgressIcon | None:
+    """The theme's progress icon, or None (no query when ``progress_icon`` was select_related)."""
+    if theme is None or theme.pk is None:
+        return None
+    try:
+        return theme.progress_icon
+    except ThemeProgressIcon.DoesNotExist:
+        return None
+
+
+def progress_icon_url(icon: ThemeProgressIcon | None) -> str | None:
+    return None if icon is None else reverse("tablo_progress_icon", args=[icon.sha256])
+
+
 # The accent colour.
 
 
@@ -277,11 +441,12 @@ def contrast_on_ink(color: str) -> float:
 
 
 def _themes():
-    """Themes with their cover row, level sound, events and sounds (none of their bytes)."""
+    """Themes with their cover and progress icon rows, level sound, events and sounds (none of
+    their bytes)."""
     events = ThemeEvent.objects.select_related("sound").defer("sound__data")
     return (
-        Theme.objects.select_related("cover", "level_sound")
-        .defer("cover__data", "level_sound__data")
+        Theme.objects.select_related("cover", "progress_icon", "level_sound")
+        .defer("cover__data", "progress_icon__data", "level_sound__data")
         .prefetch_related(Prefetch("events", queryset=events))
     )
 
@@ -294,8 +459,9 @@ def _effective(queryset):
 def effective_theme() -> Theme | None:
     """The theme the display plays: the active theme, else the default theme, else None.
 
-    With its cover, level sound, events and sounds (no file bytes). Two queries, one when there
-    is no such theme. The theme comes whole: nothing is borrowed from the default theme.
+    With its cover, progress icon, level sound, events and sounds (no file bytes). Two queries,
+    one when there is no such theme. The theme comes whole: nothing is borrowed from the default
+    theme.
     """
     return _effective(_themes()).first()
 
@@ -348,6 +514,7 @@ def theme_payload(theme: Theme | None) -> dict:
         "tips": theme.tip_list if theme else [],
         "accent": theme.accent if theme else "",
         "cover": cover_url(theme_cover(theme)),
+        "progress_icon": progress_icon_url(theme_progress_icon(theme)),
         "level_sound": sound_url(theme.level_sound) if theme else None,
         "events": events,
     }

@@ -13,7 +13,7 @@
   <script src="{% static 'js/tablo.js' %}" defer></script>
 </head>
 {% with row=clock.current next=clock.next_level pause=clock.next_break %}
-<body class="tablo{% if clock.paused %} tablo-is-paused{% endif %}{% if row.is_break %} tablo-is-break{% endif %}{% if clock.last_minute %} tablo-last-minute{% endif %}{% if preview %} tablo-is-preview{% endif %}"
+<body class="tablo{% if clock.paused %} tablo-is-paused{% endif %}{% if row.is_break %} tablo-is-break{% endif %}{% if clock.last_minute %} tablo-last-minute{% endif %}{% if not clock.paused and not clock.finished %} tablo-is-running{% endif %}{% if preview %} tablo-is-preview{% endif %}"
       data-state-url="{{ state_url }}" data-sync-seconds="{{ sync_seconds }}" data-event-cursor="{{ event_cursor }}" data-tip-seconds="{{ tip_seconds }}"{% if preview %} data-preview{% endif %}
       {% if controls %}data-act-url="{% url 'live:tablo_act' game.pk 'NAME' %}" data-csrf="{{ csrf_token }}"{% endif %}>
   <header class="tablo-head">
@@ -29,7 +29,10 @@
         <p class="tablo-clock font-num" data-clock role="timer" aria-live="off">{{ clock.remaining_text }}</p>
         <p class="stamp tablo-stamp" data-paused-stamp{% if not clock.paused %} hidden{% endif %}>Пауза</p>
       </div>
-      <progress class="tablo-progress" max="{{ clock.duration_seconds }}" value="{{ clock.progress_seconds }}" aria-label="Время уровня" data-progress></progress>
+      <div class="tablo-progress-track" data-progress-track>
+        {% include "live/_progress_rider.html" %}
+        <progress class="tablo-progress" max="{{ clock.duration_seconds }}" value="{{ clock.progress_seconds }}" aria-label="Время уровня" data-progress></progress>
+      </div>
 
       <div class="tablo-blinds" data-blinds{% if row.is_break %} hidden{% endif %}>
         <div class="tablo-now">
@@ -118,7 +121,10 @@
         <p class="tablo-break-screen-theme" data-break-screen-theme></p>
         <p class="tablo-break-screen-title" data-break-screen-title></p>
         <p class="tablo-break-screen-clock font-num" data-break-screen-clock></p>
-        <progress class="tablo-progress tablo-break-screen-progress" max="1" value="0" aria-label="Время перерыва" data-break-screen-progress></progress>
+        <div class="tablo-progress-track tablo-break-screen-track" data-progress-track>
+          {% include "live/_progress_rider.html" %}
+          <progress class="tablo-progress tablo-break-screen-progress" max="1" value="0" aria-label="Время перерыва" data-break-screen-progress></progress>
+        </div>
         <p class="tablo-break-screen-addon" data-break-screen-addon hidden>Перерыв на аддон</p>
         <p class="tablo-break-screen-next" data-break-screen-next><span data-break-screen-next-label></span><span class="tablo-break-screen-next-blinds" data-break-screen-next-blinds></span></p>
       </div>
