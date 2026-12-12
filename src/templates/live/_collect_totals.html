@@ -1,0 +1,7 @@
+{% load ledger %}
+{# The entry collection in figures. row_oob: the out-of-band copy (live/_collect_saved.html). #}
+<dl id="collect-totals" class="stat-strip stat-strip-3 mt-4"{% if row_oob %} hx-swap-oob="true"{% endif %}>
+  <div><dt>К сбору</dt><dd class="stat-value">{{ collection.due|money }}</dd></div>
+  <div><dt>Собрано</dt><dd class="stat-value">{{ collection.collected|money }}</dd></div>
+  <div><dt>Не сдали</dt><dd class="stat-value{% if collection.unpaid %} text-accent{% endif %}">{% count_value collection.unpaid %}</dd></div>
+</dl>

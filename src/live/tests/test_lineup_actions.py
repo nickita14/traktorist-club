@@ -202,6 +202,19 @@ class TestPaidMark:
         alpha.refresh_from_db()
         assert alpha.entry_paid is True
 
+    def test_accept_and_undo(self, lineup):
+        game, (alpha, *_) = lineup
+        before = fields(alpha)
+        request = key()
+        outcome = actions.set_paid(game.pk, request, None, alpha.pk, True)
+
+        actions.undo(outcome.action.pk, None)
+        assert fields(alpha) == before
+
+        # A phone that never got the answer sends the same tap again: the undo stands.
+        assert actions.set_paid(game.pk, request, None, alpha.pk, True).replayed
+        assert fields(alpha) == before
+
     def test_accepted_after_the_start(self, lineup):
         game, (alpha, *_) = lineup
         change(game)

@@ -1,0 +1,24 @@
+{% load ledger live %}
+{# A paid player's name on the collection: clear the mark, confirmed first. The queue in live.js sends it. #}
+<div class="sheet-backdrop" data-close-sheet></div>
+<section class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+  <p class="sheet-label">Снять отметку</p>
+  <h2 id="sheet-title" class="sheet-name">{{ result.player.name }}{% if result.player.nickname %} <span class="text-muted">{{ result.player.nickname }}</span>{% endif %}</h2>
+  {% if result.entry_paid %}
+    <p class="mt-3">Вход <span class="font-num">{{ entry|money }}</span> отмечен как сданный. Снять отметку?</p>
+    <div class="sheet-actions">
+      <button type="button" class="btn" data-close-sheet autofocus>Отмена</button>
+      <form class="flex" data-paid-tap data-player="{{ result.player.label }}" hx-post="{% url 'live:act' game.pk 'paid-off' %}" hx-target="#board" hx-swap="outerHTML" hx-disabled-elt="find button">
+        <input type="hidden" name="key" value="{% new_key %}">
+        <input type="hidden" name="result" value="{{ result.pk }}">
+        <input type="hidden" name="row" value="1">
+        <button type="submit" class="btn btn-accent w-full">Снять отметку</button>
+      </form>
+    </div>
+  {% else %}
+    <p class="mt-3">Отметки уже нет.</p>
+    <div class="sheet-actions">
+      <button type="button" class="btn" data-close-sheet autofocus>Закрыть</button>
+    </div>
+  {% endif %}
+</section>

@@ -5,11 +5,15 @@ import re
 import uuid
 
 import pytest
+from django.contrib.auth.models import User
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from club.models import Game, Result, SeasonKind
 from club.tests.factories import make_player
 from live import actions, views
+from live.models import LiveAction
 from live.tests.conftest import key, lineup_game, live_game, seat
 from live.views import bust_lines
 
@@ -43,6 +47,17 @@ def stage(game) -> str:
 def text(html: str) -> str:
     """The visible words of a fragment, tags dropped and whitespace squeezed."""
     return " ".join(re.sub(r"<[^>]+>", " ", html).split())
+
+
+def form_values(html: str, url: str, **having) -> dict:
+    """The hidden fields of the form that posts to ``url`` with the fields ``having``: what a
+    phone showing ``html`` would send."""
+    forms = re.findall(rf'<form\b[^>]*hx-post="{re.escape(url)}"[^>]*>(.*?)</form>', html, re.S)
+    for form in forms:
+        values = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form))
+        if all(values.get(name) == str(value) for name, value in having.items()):
+            return values
+    raise AssertionError(f"no form for {url} with {having}")
 
 
 @pytest.fixture
@@ -241,7 +256,7 @@ class TestCollectScreen:
 
         page = board(org, game)
 
-        strip = text(re.search(r'<dl class="stat-strip.*?</dl>', page, re.S).group())
+        strip = text(re.search(r'<dl id="collect-totals".*?</dl>', page, re.S).group())
         assert strip == "К сбору 300 Собрано 100 Не сдали 2"
         assert '<dd class="stat-value text-accent">2</dd>' in page
 
@@ -256,21 +271,31 @@ class TestCollectScreen:
         assert f'name="to" value="{Game.Stage.REBUYS}"' in page
         assert reverse("live:begin", args=[game.pk]) not in page
 
-    def test_toggles(self, org, collect):
+    def test_accept_and_clear_without_a_row(self, org, collect):
+        """A form without ``row`` (a screen from before it) still gets the whole board."""
         game, (alpha, *_) = collect
+        accept = reverse("live:act", args=[game.pk, "paid-on"])
+        unpay = reverse("live:unpay", args=[game.pk, alpha.pk])
         page = board(org, game)
-        assert page.count('aria-pressed="false"') == 3
-        assert "Принять" in page
+        assert page.count(accept) == 3
+        assert "entry-mark" not in page and unpay not in page
 
         response = act(org, game, "paid-on", result=alpha)
 
         alpha.refresh_from_db()
         assert alpha.entry_paid and alpha.buyin == 100
-        assert response.text.count('aria-pressed="true"') == 1
-        assert "Сдал" in response.text
-        act(org, game, "paid-off", result=alpha)
+        assert '<section id="board"' in response.text and "HX-Reswap" not in response
+        # The paid row has a mark, not a button; its name opens the sheet that clears it.
+        assert response.text.count(accept) == 2
+        assert response.text.count('class="entry-mark"') == 1
+        assert response.text.count(unpay) == 1
+        assert "aria-pressed" not in response.text
+
+        response = act(org, game, "paid-off", result=alpha)
+
         alpha.refresh_from_db()
         assert not alpha.entry_paid
+        assert '<section id="board"' in response.text and response.text.count(accept) == 3
 
     def test_back_to_the_lineup(self, org, collect):
         game, _ = collect
@@ -296,6 +321,278 @@ class TestCollectScreen:
 
         check(3)
         check(12)
+
+
+@pytest.fixture(params=[SeasonKind.TOUR, SeasonKind.CASH])
+def table(request):
+    """A tournament (entry 100) or cash game (step 50) collecting, three players unpaid."""
+    game = lineup_game(request.param, entry_price=100)
+    results = seat(game, "Альфа", "Браво", "Чарли")
+    actions.advance_stage(game.pk, key(), None, "lineup")
+    game.refresh_from_db()
+    return game, results
+
+
+class TestCollectTaps:
+    """An entry mark with ``row=1``: the answer is the tapped row, the totals, the bar and the
+    toast, so the next taps of a fast organizer still land on the buttons they aimed at."""
+
+    @staticmethod
+    def url(game, name="paid-on"):
+        return reverse("live:act", args=[game.pk, name])
+
+    def tap(self, client, game, html, result):
+        """Press "Принять" of ``result`` as ``html`` shows it."""
+        values = form_values(html, self.url(game), result=result.pk)
+        return client.post(self.url(game), values, **HTMX)
+
+    @staticmethod
+    def undo(client, html):
+        """Press "отменить" in the toast of ``html``."""
+        (url,) = re.findall(r'hx-post="([^"]*/undo/\d+/)"', html)
+        return client.post(url, **HTMX)
+
+    @staticmethod
+    def totals(html) -> str:
+        return text(re.search(r'<dl id="collect-totals".*?</dl>', html, re.S).group())
+
+    @staticmethod
+    def assert_partial(response, result):
+        """Only ``result``'s row and the shared pieces, each out of band, nothing swapped."""
+        assert response.status_code == 200
+        assert response["HX-Reswap"] == "none"
+        assert re.findall(r'id="entry-(\d+)"', response.text) == [str(result.pk)]
+        assert 'id="board"' not in response.text
+        for piece in (f"entry-{result.pk}", "collect-totals", "collect-bar", "toast"):
+            (tag,) = re.findall(rf'<[^>]*\bid="{piece}"[^>]*>', response.text)
+            assert 'hx-swap-oob="true"' in tag
+
+    def test_answers_with_the_tapped_row(self, org, table):
+        game, (alpha, *_) = table
+        entry = actions.entry_amount(game.season)
+
+        response = self.tap(org, game, board(org, game), alpha)
+
+        self.assert_partial(response, alpha)
+        alpha.refresh_from_db()
+        assert (alpha.entry_paid, alpha.buyin) == (True, entry)
+        assert 'class="entry-mark"' in response.text
+        assert self.url(game) not in response.text  # nothing left to press twice
+        assert "Браво" not in response.text and "Чарли" not in response.text
+        assert self.totals(response.text) == f"К сбору {3 * entry} Собрано {entry} Не сдали 2"
+        assert f"Вход принят: Альфа, {entry}" in response.text
+        assert reverse("live:begin", args=[game.pk]) in response.text
+        assert 'id="sheet"' not in response.text
+
+    def test_last_player_frees_the_start(self, org, table):
+        game, results = table
+        page = board(org, game)
+        for result in results:
+            response = self.tap(org, game, page, result)
+
+        self.assert_partial(response, results[-1])
+        assert reverse("live:begin", args=[game.pk]) not in response.text
+        play = actions.play_stage(game.season)
+        start = form_values(response.text, self.url(game, "stage"), to=play)
+        org.post(self.url(game, "stage"), start, **HTMX)
+        assert stage(game) == play
+
+    def test_a_stale_screen_is_not_refused(self, org, table):
+        """The second tap is sent from the screen as it was before the first one's answer."""
+        game, (alpha, bravo, charlie) = table
+        before = board(org, game)
+
+        first = self.tap(org, game, before, alpha)
+        second = self.tap(org, game, before, bravo)
+
+        for response, result in ((first, alpha), (second, bravo)):
+            self.assert_partial(response, result)
+            assert "toast-warn" not in response.text
+        assert set(game.results.filter(entry_paid=True)) == {alpha, bravo}
+        assert "Не сдали 1" in self.totals(second.text)
+
+        # The bar that came with the second answer is fresh: its stage change goes through.
+        back = form_values(second.text, self.url(game, "stage"), to="lineup")
+        assert back["from"] == "collect"
+        response = org.post(self.url(game, "stage"), back, **HTMX)
+        assert "toast-warn" not in response.text
+        assert stage(game) == Game.Stage.LINEUP
+
+    def test_undo_from_the_answer(self, org, table):
+        game, (alpha, bravo, _) = table
+        before = board(org, game)
+        self.tap(org, game, before, alpha)
+        response = self.undo(org, self.tap(org, game, before, bravo).text)
+
+        assert "toast-warn" not in response.text
+        assert '<section id="board"' in response.text
+        assert set(game.results.filter(entry_paid=True)) == {alpha}
+
+    def test_same_key_twice_records_once(self, org, table):
+        game, (alpha, *_) = table
+        before = board(org, game)
+        self.tap(org, game, before, alpha)
+
+        response = self.tap(org, game, before, alpha)
+
+        self.assert_partial(response, alpha)
+        assert "Уже записано: Вход принят: Альфа" in response.text
+        assert "toast-warn" not in response.text
+        assert 'class="entry-mark"' in response.text
+        assert game.live_actions.filter(kind=LiveAction.Kind.PAID_ON).count() == 1
+
+    def test_another_phone_took_the_money(self, org, table):
+        game, (alpha, *_) = table
+        before = board(org, game)
+        actions.set_paid(game.pk, key(), None, alpha.pk, True)
+
+        response = self.tap(org, game, before, alpha)
+
+        self.assert_partial(response, alpha)
+        assert "toast-warn" in response.text and "вход уже принят" in response.text
+        # The row shows what is recorded, not what the stale screen held.
+        assert 'class="entry-mark"' in response.text
+        assert game.live_actions.filter(kind=LiveAction.Kind.PAID_ON).count() == 1
+
+    def test_resend_after_an_undo_writes_nothing(self, org, table):
+        """A tap kept by a phone without an answer, sent again after the mark was undone."""
+        game, (alpha, *_) = table
+        before = board(org, game)
+        self.undo(org, self.tap(org, game, before, alpha).text)
+
+        response = self.tap(org, game, before, alpha)
+
+        self.assert_partial(response, alpha)
+        alpha.refresh_from_db()
+        assert alpha.entry_paid is False
+        assert 'class="entry-mark"' not in response.text
+        assert form_values(response.text, self.url(game), result=alpha.pk)["row"] == "1"
+        assert "/undo/" not in response.text
+        assert game.live_actions.filter(kind=LiveAction.Kind.PAID_ON).count() == 1
+
+    def test_clearing_the_mark(self, org, table):
+        game, (alpha, *_) = table
+        actions.set_paid(game.pk, key(), None, alpha.pk, True)
+        sheet = org.get(reverse("live:unpay", args=[game.pk, alpha.pk])).text
+        clear = self.url(game, "paid-off")
+
+        response = org.post(clear, form_values(sheet, clear, result=alpha.pk), **HTMX)
+
+        self.assert_partial(response, alpha)
+        alpha.refresh_from_db()
+        assert alpha.entry_paid is False
+        assert game.live_actions.filter(kind=LiveAction.Kind.PAID_OFF).count() == 1
+        assert "Вход не сдан: Альфа" in response.text
+        assert re.search(r'<div id="sheet" hx-swap-oob="true">\s*</div>', response.text)
+
+        self.undo(org, response.text)
+
+        alpha.refresh_from_db()
+        assert alpha.entry_paid is True
+
+    @pytest.mark.parametrize("back", [False, True])
+    def test_another_phone_moved_on(self, org, table, back):
+        """The money is taken either way; the stale collection screen is replaced as a whole."""
+        game, (alpha, *_) = table
+        before = board(org, game)
+        to = "lineup" if back else actions.play_stage(game.season)
+        actions.advance_stage(game.pk, key(), None, "collect", to)
+
+        response = self.tap(org, game, before, alpha)
+
+        alpha.refresh_from_db()
+        assert alpha.entry_paid is True
+        assert "HX-Reswap" not in response
+        assert '<section id="board"' in response.text
+        assert "toast-warn" not in response.text
+        assert 'id="collect-bar"' not in response.text
+
+    def test_finished_game_sends_the_phone_away(self, org, table):
+        game, (alpha, *_) = table
+        before = board(org, game)
+        Game.objects.filter(pk=game.pk).update(live_stage="")
+
+        response = self.tap(org, game, before, alpha)
+
+        assert response["HX-Redirect"] == reverse("game_detail", args=[game.pk])
+        alpha.refresh_from_db()
+        assert alpha.entry_paid is False
+
+    @pytest.mark.parametrize("posted", ["", "0", "999999999"])
+    def test_no_such_row(self, org, table, posted):
+        """A player taken off on another phone: the whole board, so the stale row goes away."""
+        game, _ = table
+        data = {"key": str(uuid.uuid4()), "row": "1", "result": posted}
+        response = org.post(self.url(game), data, **HTMX)
+        assert "HX-Reswap" not in response
+        assert '<section id="board"' in response.text
+        assert "toast-warn" in response.text and "Этого игрока нет в игре." in response.text
+        assert response.text.count('id="entry-') == 3
+
+    def test_query_count(self, org):
+        def count(players):
+            game = lineup_game(SeasonKind.CASH)
+            alpha, *_ = seat(game, *(f"Игрок {players} {i}" for i in range(players)))
+            actions.advance_stage(game.pk, key(), None, "lineup")
+            with CaptureQueriesContext(connection) as queries:
+                assert act(org, game, "paid-on", result=alpha, row="1").status_code == 200
+            game.delete()
+            game.season.delete()
+            return len(queries)
+
+        few = count(3)
+        # session, user, organizer check; the action (savepoint, lock, key, row, update, reread,
+        # log, release); game, totals, row
+        assert few <= 14
+        assert count(12) == few
+
+
+class TestUnpaySheet:
+    def test_asks_before_clearing(self, org, table):
+        game, (alpha, *_) = table
+        actions.set_paid(game.pk, key(), None, alpha.pk, True)
+        logged = game.live_actions.count()
+
+        response = org.get(reverse("live:unpay", args=[game.pk, alpha.pk]))
+
+        words = text(response.text)
+        entry = actions.entry_amount(game.season)
+        assert "Альфа" in words
+        assert f"Вход {entry} отмечен как сданный. Снять отметку?" in words
+        values = form_values(response.text, reverse("live:act", args=[game.pk, "paid-off"]))
+        assert (values["result"], values["row"]) == (str(alpha.pk), "1")
+        assert re.search(r"<button[^>]*data-close-sheet[^>]*>Отмена</button>", response.text)
+        # Looking changes nothing.
+        alpha.refresh_from_db()
+        assert alpha.entry_paid is True
+        assert game.live_actions.count() == logged
+
+    def test_no_longer_paid(self, org, table):
+        game, (alpha, *_) = table
+        sheet = org.get(reverse("live:unpay", args=[game.pk, alpha.pk])).text
+        assert "Отметки уже нет." in text(sheet)
+        assert "Закрыть" in text(sheet) and "Отмена" not in text(sheet)
+        assert "<form" not in sheet
+
+    def test_another_games_row(self, org, table):
+        game, _ = table
+        other = live_game(
+            SeasonKind.CASH if game.season.kind == SeasonKind.TOUR else SeasonKind.TOUR
+        )
+        (delta,) = seat(other, "Дельта")
+        assert org.get(reverse("live:unpay", args=[game.pk, delta.pk])).status_code == 404
+
+    def test_finished_game(self, org, table):
+        game, (alpha, *_) = table
+        Game.objects.filter(pk=game.pk).update(live_stage="")
+        assert org.get(reverse("live:unpay", args=[game.pk, alpha.pk])).status_code == 404
+
+    def test_organizers_only(self, client, table):
+        game, (alpha, *_) = table
+        url = reverse("live:unpay", args=[game.pk, alpha.pk])
+        assert client.get(url)["Location"].startswith(reverse("admin:login"))
+        client.force_login(User.objects.create_user("test-guest", is_staff=True))
+        assert client.get(url).status_code == 403
 
 
 class TestBeginSheet:
