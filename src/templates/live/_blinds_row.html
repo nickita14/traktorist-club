@@ -1,0 +1,33 @@
+{% load ledger live %}
+{% comment %}One row of the structure editor. A row saves when focus leaves it ("level-save", sent by
+assets/js/live.js) and its answer swaps nothing but this row and the toast, out of band
+(live/_level_saved.html), so the field being typed in is never replaced. No ante: the club plays
+without (a level keeps the ante it has). row_oob: the out-of-band copy, with row_refused (why the
+server refused the save) for live.js to mark the row when it keeps what was typed. focus_position:
+the row just added, which live.js focuses.{% endcomment %}
+{% with row=level.row %}
+  <li id="level-{{ row.position }}" class="blinds-row{% if level.played %} blinds-row-played{% elif level.current %} blinds-row-current{% endif %}"{% if level.current %} aria-current="step"{% endif %}{% if row_oob %} hx-swap-oob="true"{% if row_refused %} data-save-refused="{{ row_refused }}"{% endif %}{% endif %}>
+    {% if level.played %}
+      <span class="blinds-name">{% if row.is_break %}{{ row.label }}{% else %}<span class="font-num">{{ row.number }}</span>{% endif %}</span>
+      {% if row.is_break %}<span class="blinds-span"></span>{% else %}
+        <span class="font-num">{{ row.small_blind|money }}</span><span class="font-num">{{ row.big_blind|money }}</span>
+      {% endif %}
+      <span class="font-num">{{ row.minutes }}</span>
+    {% else %}
+      <form class="contents" data-level-form{% if row.position == focus_position %} data-focus-new{% endif %} hx-post="{% url 'live:act' game.pk 'level-edit' %}" hx-trigger="level-save" hx-swap="none" novalidate>
+        <input type="hidden" name="key" value="{% new_key %}">
+        <input type="hidden" name="position" value="{{ row.position }}">
+        <span class="blinds-name">{% if row.is_break %}{{ row.label }}{% else %}<span class="font-num">{{ row.number }}</span>{% endif %}{% if level.current %} <span class="blinds-now">идёт</span>{% endif %}</span>
+        {% if row.is_break %}
+          <span class="blinds-span"></span>
+        {% elif level.blinds_editable %}
+          <input id="small-{{ row.position }}" class="live-input live-input-xs" type="number" inputmode="numeric" enterkeyhint="next" min="1" name="small" value="{{ row.small_blind }}" data-big="big-{{ row.position }}" aria-label="Малый блайнд, уровень {{ row.number }}">
+          <input id="big-{{ row.position }}" class="live-input live-input-xs" type="number" inputmode="numeric" enterkeyhint="next" min="1" name="big" value="{{ row.big_blind }}"{% if row|big_by_hand %} data-manual{% endif %} aria-label="Большой блайнд, уровень {{ row.number }}">
+        {% else %}
+          <span class="font-num">{{ row.small_blind|money }}</span><span class="font-num">{{ row.big_blind|money }}</span>
+        {% endif %}
+        <input id="minutes-{{ row.position }}" class="live-input live-input-xs" type="number" inputmode="numeric" enterkeyhint="next" min="1" max="240" name="minutes" value="{{ row.minutes }}" aria-label="Минут: {% if row.is_break %}{{ row.label }}{% else %}уровень {{ row.number }}{% endif %}">
+      </form>
+    {% endif %}
+  </li>
+{% endwith %}

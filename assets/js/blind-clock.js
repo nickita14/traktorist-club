@@ -9,6 +9,7 @@
   "use strict";
 
   const MINUTE = 60 * 1000;
+  const LAST_MINUTE = 60 * 1000; // live.clock.LAST_MINUTE_SECONDS
 
   // Levels numbered 1, 2, ...; breaks (no big blind) get no number.
   function numbered(levels) {
@@ -62,6 +63,8 @@
       remaining,
       paused: paused !== null && paused !== undefined,
       finished,
+      // A level (not a break) that has not run out is in its last minute; paused counts.
+      lastMinute: !current.isBreak && !finished && remaining > 0 && remaining <= LAST_MINUTE,
       levelCount: rows.filter((row) => !row.isBreak).length,
       nextLevel,
       nextBreak,

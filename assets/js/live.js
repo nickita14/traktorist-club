@@ -4,8 +4,15 @@
  * - A failed request (no network, timeout, server error) shows a red banner with a retry. The
  *   retry sends the same request again, with the same idempotency key, so an action that did
  *   reach the server is not recorded twice.
- * - The board's periodic refresh is skipped while the banner is up, a sheet is open or an input
- *   has focus, so it never replaces what the organizer is typing.
+ * - The periodic refresh (board, structure editor) is skipped while the banner is up or a sheet
+ *   is open; it is skipped, and its answer dropped, only when it would replace the field in use
+ *   or a structure editor row being saved. Nothing else holds it back.
+ * - The structure editor saves a row when focus leaves it (or the page is hidden), never while
+ *   its fields are typed in; Enter ("Далее") goes to the next field, then the next row; the big
+ *   blind follows the small one (twice it) until it is typed by hand; a row just added gets the
+ *   focus. Every save carries its own key; an answer never replaces a row changed since it was
+ *   sent; a row refused while focus is in it, or whose save failed, is marked unsaved until a
+ *   save of that row succeeds.
  * - Quick amount buttons fill an input; the bottom sheet closes on its backdrop, "×" or Escape.
  * - The blind timer on the board counts its seconds down from what the server rendered and
  *   refreshes the board when the level runs out.
@@ -71,18 +78,200 @@
     htmx.ajax(verb, path, { source, target, values });
   }
 
-  function typing() {
+  const LEVEL_FORM = "form[data-level-form]";
+
+  // What a poll (the board, the structure editor) must not replace: the field in use, a structure
+  // editor row whose save is on its way (bounded by the htmx timeout, 10 s in the htmx-config
+  // meta), or a row marked unsaved (it holds what the server does not have). Only inside the
+  // poll's own target: anything else on the page never holds it back. A row typed in and left
+  // has already been sent (on focusout, or when the page is hidden), so it holds nothing back.
+  function pollWouldReplaceWork(target) {
+    if (!target) {
+      return false;
+    }
     const active = document.activeElement;
-    return Boolean(active && active.matches("input, textarea, select"));
+    if (active?.matches("input, textarea, select") && target.contains(active)) {
+      return true;
+    }
+    return target.querySelector(`${LEVEL_FORM}.htmx-request, .blinds-row-unsaved`) !== null;
   }
 
   document.addEventListener("htmx:beforeRequest", (event) => {
-    if (!event.detail.elt.hasAttribute("data-poll")) {
+    const { elt, target } = event.detail;
+    if (!elt.hasAttribute("data-poll")) {
       return;
     }
-    if (!banner().hidden || sheet().childElementCount > 0 || typing()) {
+    if (!banner().hidden || sheet().childElementCount > 0 || pollWouldReplaceWork(target ?? elt)) {
       event.preventDefault();
     }
+  });
+
+  // The poll answered after the organizer started typing there: keep the page as it is, the next
+  // poll brings the news. (detail.elt is the target here; the poll is the element that sent it.)
+  document.addEventListener("htmx:beforeSwap", (event) => {
+    const source = event.detail.requestConfig?.elt;
+    if (source?.hasAttribute("data-poll") && pollWouldReplaceWork(event.detail.target)) {
+      event.detail.shouldSwap = false;
+    }
+  });
+
+  // The structure editor (live/_blinds_row.html). A row is one form, posted ("level-save") when
+  // focus leaves it or the page is hidden, never while its fields are typed in. htmx runs one save
+  // per row at a time and queues the next one, which reads the row as it is when it goes out.
+  //
+  // - Every save goes out with a fresh idempotency key (one key, one payload); only "Повторить"
+  //   after a failure resends a payload, with its own key.
+  // - The answer (the row, out of band) replaces the row only if the row still holds what was
+  //   sent and focus is not in it. A row changed since is kept: its newer save follows.
+  // - A row kept as typed after a refusal, and a row whose save failed (no answer, timeout,
+  //   server error), is marked unsaved until a save of that row succeeds.
+  const SAVED_FIELDS = ["small", "big", "minutes"];
+
+  function newKey() {
+    // A UUID v4; crypto.randomUUID needs a secure context, getRandomValues does not.
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+
+  // What a row's fields say, to compare with what its save sent.
+  function rowValues(data) {
+    return SAVED_FIELDS.map((name) => data.get(name) ?? "").join("|");
+  }
+
+  document.addEventListener("input", (event) => {
+    const field = event.target;
+    const form = field.form;
+    if (form?.matches(LEVEL_FORM)) {
+      form.dataset.dirty = "";
+    }
+    if (field.dataset.big) {
+      const big = document.getElementById(field.dataset.big);
+      if (big && !("manual" in big.dataset)) {
+        big.value = field.value === "" ? "" : String(Number(field.value) * 2);
+      }
+    } else if (field.matches?.("input[name=big]")) {
+      // Typed by hand (or rendered so, live/_blinds_row.html): the small blind no longer moves
+      // it. Cleared: it follows again.
+      if (field.value === "") {
+        delete field.dataset.manual;
+      } else {
+        field.dataset.manual = "";
+      }
+    }
+  });
+
+  // Before htmx sees the event (capture): the row is no longer unsaved work, and the save gets
+  // its own key.
+  document.addEventListener(
+    "level-save",
+    (event) => {
+      const form = event.target;
+      delete form.dataset.dirty;
+      form.querySelector('input[name="key"]').value = newKey();
+    },
+    true,
+  );
+
+  // The values this save carries (also a resend by "Повторить", which may carry older ones).
+  document.addEventListener("htmx:configRequest", (event) => {
+    const form = event.detail.elt;
+    if (form.matches?.(LEVEL_FORM)) {
+      form.sentValues = rowValues(event.detail.formData);
+    }
+  });
+
+  document.addEventListener("focusout", (event) => {
+    const form = event.target.form;
+    if (!form?.matches(LEVEL_FORM) || !("dirty" in form.dataset)) {
+      return;
+    }
+    if (event.relatedTarget?.form === form) {
+      return; // still in the same row
+    }
+    htmx.trigger(form, "level-save");
+  });
+
+  // The phone locked or the tab went to the background with a row typed in: send it now.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "hidden") {
+      return;
+    }
+    for (const form of document.querySelectorAll(`${LEVEL_FORM}[data-dirty]`)) {
+      htmx.trigger(form, "level-save");
+    }
+  });
+
+  function markUnsaved(row, message) {
+    row.classList.toggle("blinds-row-unsaved", message !== null);
+    let note = row.querySelector(".blinds-unsaved-note");
+    if (message === null) {
+      note?.remove();
+      return;
+    }
+    if (!note) {
+      note = document.createElement("p");
+      note.className = "blinds-unsaved-note";
+      row.append(note);
+    }
+    note.textContent = `Не сохранено: ${message}`;
+  }
+
+  // A save that got no usable answer: its row, whatever the shared banner does later.
+  function markFailed(event, message) {
+    if (event.target.matches?.(LEVEL_FORM)) {
+      markUnsaved(event.target.closest(".blinds-row"), message);
+    }
+  }
+
+  document.addEventListener("htmx:sendError", (event) => markFailed(event, "нет связи"));
+  document.addEventListener("htmx:timeout", (event) => markFailed(event, "нет связи"));
+  document.addEventListener("htmx:responseError", (event) => markFailed(event, "ошибка сервера"));
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || !event.target.form?.matches(LEVEL_FORM)) {
+      return;
+    }
+    event.preventDefault(); // never a native submit (a break row has a single field)
+    const fields = [...document.querySelectorAll(`${LEVEL_FORM} input:not([type=hidden])`)];
+    const next = fields[fields.indexOf(event.target) + 1];
+    if (next) {
+      next.focus({ preventScroll: true });
+      next.scrollIntoView({ block: "nearest" });
+    } else {
+      event.target.blur(); // the last row: saves it and closes the keypad
+    }
+  });
+
+  document.addEventListener("htmx:oobBeforeSwap", (event) => {
+    const row = event.detail.target;
+    const form = row.querySelector?.(LEVEL_FORM);
+    if (!row.matches?.(".blinds-row") || !form) {
+      return;
+    }
+    if (form.sentValues !== undefined && rowValues(new FormData(form)) !== form.sentValues) {
+      event.detail.shouldSwap = false; // changed since it was sent: the newer save decides
+      return;
+    }
+    if (row.contains(document.activeElement)) {
+      event.detail.shouldSwap = false;
+      const answer = event.detail.fragment.querySelector(".blinds-row");
+      markUnsaved(row, answer?.getAttribute("data-save-refused") ?? null);
+    }
+  });
+
+  // "+ Уровень" / "+ Перерыв": the new row's first field, scrolled only as far as needed.
+  document.addEventListener("htmx:afterSettle", () => {
+    const form = document.querySelector(`${LEVEL_FORM}[data-focus-new]`);
+    if (!form) {
+      return;
+    }
+    delete form.dataset.focusNew;
+    const field = form.querySelector("input:not([type=hidden])");
+    field.focus({ preventScroll: true });
+    field.scrollIntoView({ block: "nearest" });
   });
 
   function closeSheet() {

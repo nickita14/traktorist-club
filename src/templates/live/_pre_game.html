@@ -5,6 +5,7 @@
   <time class="font-num" datetime="{{ now|date:'c' }}">{{ now|date:"H:i" }}</time>
 </header>
 {% include "live/_game_head.html" %}
+{% include "live/_theme_line.html" %}
 {% include "live/_step_strip.html" %}
 {% if game.live_stage == "lineup" %}
   {% include "live/_lineup.html" %}
