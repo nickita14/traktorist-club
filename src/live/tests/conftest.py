@@ -47,6 +47,32 @@ def seat(game, *names):
     return results
 
 
+def finished_tour(*names, season=None, day=28, month=9, location="Гараж") -> Game:
+    """A tournament played live to its end through the real actions, every entry paid: the first
+    player wins the bank, the others bust in the order given."""
+    season = season or make_season(2026, SeasonKind.TOUR, entry_price=100)
+    stage = Game.Stage.REBUYS
+    game = make_game(
+        season, day, month, live_stage=stage, started_at=timezone.now(), location=location
+    )
+    results = seat(game, *names)
+    for result in results:
+        actions.set_paid(game.pk, key(), None, result.pk, True)
+    actions.advance_stage(game.pk, key(), None, Game.Stage.REBUYS)
+    actions.advance_stage(game.pk, key(), None, Game.Stage.ADDON)
+    for result in results[1:]:
+        actions.eliminate(game.pk, key(), None, result.pk)
+    places = [1, *range(len(results), 1, -1)]
+    bank = len(results) * season.entry_price
+    rows = {
+        result.pk: (place, bank if place == 1 else 0)
+        for result, place in zip(results, places, strict=True)
+    }
+    actions.save_results(game.pk, key(), None, rows)
+    game.refresh_from_db()
+    return game
+
+
 @pytest.fixture
 def tour(db):
     """A live tournament in stage 1 with Альфа, Браво, Чарли seated.

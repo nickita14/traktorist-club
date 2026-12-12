@@ -115,19 +115,21 @@ def perform(
         existing = _logged(key)
         if existing is not None:
             return Outcome(existing, replayed=True)
-        change = operation(game)
-        action = LiveAction.objects.create(
-            key=key,
-            game=game,
-            result_id=change.result_id,
-            kind=change.kind,
-            summary=change.summary,
-            before=change.before,
-            after=change.after,
-            place=change.place,
-            user=user if user and user.is_authenticated else None,
-        )
-        return Outcome(action)
+        return Outcome(_record(game, key, user, operation(game)))
+
+
+def _record(game: Game, key: uuid.UUID, user, change: Change) -> LiveAction:
+    return LiveAction.objects.create(
+        key=key,
+        game=game,
+        result_id=change.result_id,
+        kind=change.kind,
+        summary=change.summary,
+        before=change.before,
+        after=change.after,
+        place=change.place,
+        user=user if user and user.is_authenticated else None,
+    )
 
 
 # Reading and writing one result row.
@@ -214,6 +216,7 @@ def start_game(
     date: datetime.date,
     location: str = "",
     blinds: int | str | None = None,
+    note: str = "",
 ) -> Outcome:
     """Create a live game, or return the one this key already created.
 
@@ -223,6 +226,7 @@ def start_game(
 
     ``blinds`` gives a tournament its blind timer: a BlindStructure pk, SEASON_BLINDS for the
     season's default, or None for no timer. The game gets its own copy, paused at level 1.
+    ``note`` ends the summary in the log.
     """
     with transaction.atomic():
         existing = _logged(key)
@@ -251,14 +255,72 @@ def start_game(
         structure = _structure(season, blinds)
         if structure is not None and not BlindTimer.objects.filter(game=game).exists():
             _copy_structure(game, structure)
-        action = LiveAction.objects.create(
-            key=key,
-            game=game,
-            kind=ActionKind.START,
-            summary=f"Игра начата: {season}, {date:%d.%m.%Y}",
-            user=user if user and user.is_authenticated else None,
-        )
-        return Outcome(action)
+        summary = f"Игра начата: {season}, {date:%d.%m.%Y}{note}"
+        return Outcome(_record(game, key, user, Change(ActionKind.START, summary)))
+
+
+# "Начать кэш" belongs to the tournament's evening, which often runs past midnight: it is
+# counted from the moment the results were saved, not by the date.
+CASH_START_WINDOW = datetime.timedelta(hours=12)
+CASH_START_NOT_FINISHED = "Кэш с тем же составом начинают после завершения турнира."
+CASH_START_TOO_LATE = "Кэш с составом турнира начинают в течение 12 часов после его завершения."
+
+
+def is_played_tour(game: Game) -> bool:
+    """A finished tournament that was played live (imported and admin-entered ones have no
+    ``started_at``): the only game whose players "Начать кэш" can take."""
+    return game.season.kind == SeasonKind.TOUR and not game.is_live and game.started_at is not None
+
+
+def cash_game_for(tour: Game) -> Game | None:
+    """The cash game "Начать кэш" opens instead of starting one, or None when it may start one.
+
+    The cash game of the tournament's date (there is at most one), live or finished, whatever
+    the tournament's age. Without one, only within CASH_START_WINDOW of the tournament's logged
+    finish: any cash game in progress, else None. RuleError when there is nothing to open and
+    nothing may be started.
+    """
+    if not is_played_tour(tour):
+        raise RuleError(CASH_START_NOT_FINISHED)
+    games = Game.objects.select_related("season").filter(season__kind=SeasonKind.CASH)
+    evening = games.filter(date=tour.date).first()
+    if evening is not None:
+        return evening
+    finishes = tour.live_actions.filter(kind=ActionKind.FINISH)
+    finished_at = finishes.aggregate(latest=Max("created_at"))["latest"]
+    if finished_at is None or timezone.now() - finished_at > CASH_START_WINDOW:
+        raise RuleError(CASH_START_TOO_LATE)
+    return games.live().order_by("-started_at", "-pk").first()
+
+
+def start_cash_after(tour_pk: int, key: uuid.UUID, user) -> Game:
+    """Start a cash game on the tournament's date with everyone who played it, busted or not,
+    in their seating order; or return the cash game there already is. cash_game_for
+    decides, and refuses a tournament finished too long ago.
+
+    The game is in its lineup, like any new one: each player is an ordinary logged SEAT with the
+    entry unpaid. The tournament's row is locked, so two phones start one game.
+    """
+    with transaction.atomic():
+        tour = _lock(tour_pk, live=False)
+        existing = cash_game_for(tour)
+        if existing is not None:
+            return existing
+        start = start_game(
+            key,
+            user,
+            kind=SeasonKind.CASH,
+            date=tour.date,
+            location=tour.location,
+            note=" · состав турнира",
+        ).action
+        game = _lock(start.game_id)
+        if game.live_actions.exclude(pk=start.pk).exists():
+            # The start form on another phone created it a moment ago: its lineup is theirs.
+            return game
+        for result in tour.results.select_related("player").order_by("pk"):
+            _record(game, uuid.uuid4(), user, _seat(game, result.player, None))
+        return game
 
 
 STAGE_CHANGED = "Пока вы смотрели, этап сменился."

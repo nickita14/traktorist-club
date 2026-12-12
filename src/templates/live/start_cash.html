@@ -1,0 +1,30 @@
+{% extends "live/base.html" %}
+{% load ledger %}
+
+{% block title %}Начать кэш{% endblock %}
+
+{% block page %}
+  {# A tournament still being played (a refused request) has no public sheet: back to its board. #}
+  {% if game.is_live %}{% url 'live:board' game.pk as back_url %}{% else %}{% url 'game_detail' game.pk as back_url %}{% endif %}
+  {% include "live/_bar.html" with back_url=back_url back_label="К турниру" label="Новая игра" %}
+  <h1 class="live-title">Начать кэш</h1>
+  <p class="mt-2">Турнир <span class="font-num">{{ game.date|date:"d.m.Y" }}</span>{% if game.location %}, {{ game.location }}{% endif %}.{% if not error %} В составе все его участники, вход собирают заново.{% endif %}</p>
+  {% if error %}
+    <p class="field-error mt-4" role="alert">{{ error }}</p>
+    <p class="mt-4"><a class="btn w-full" href="{{ back_url }}">Вернуться к турниру</a></p>
+  {% else %}
+    {# A date in another year: the same question as on the start form. A plain POST, like the sheet's button. #}
+    <form class="mt-6" method="post" action="{% url 'live:start_cash' game.pk %}">
+      {% csrf_token %}
+      <input type="hidden" name="key" value="{{ key }}">
+      <input type="hidden" name="confirm" value="{{ confirm }}">
+      <div class="live-confirm" role="status" tabindex="-1" autofocus>
+        <p>{{ question|figures }}</p>
+        <div class="sheet-actions">
+          <a class="btn" href="{{ back_url }}">Не начинать</a>
+          <button type="submit" class="btn btn-primary">Начать</button>
+        </div>
+      </div>
+    </form>
+  {% endif %}
+{% endblock %}

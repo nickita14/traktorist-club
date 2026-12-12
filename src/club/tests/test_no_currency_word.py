@@ -17,10 +17,16 @@ from django.utils import timezone
 
 from club.models import Game, Season, SeasonKind
 from club.tests.conftest import PAST_YEAR
-from club.tests.factories import make_game, make_player, make_result, make_structure
+from club.tests.factories import (
+    make_game,
+    make_player,
+    make_result,
+    make_season,
+    make_structure,
+)
 from live import actions
 from live.models import BlindTimer
-from live.tests.conftest import key, lineup_game, live_game, seat
+from live.tests.conftest import finished_tour, key, lineup_game, live_game, seat
 
 pytestmark = pytest.mark.django_db
 
@@ -64,7 +70,7 @@ class Pages:
         return self.check(url, self.client.get(url, data or {}, follow=url == reverse("home")))
 
     def post(self, url: str, data: dict) -> str:
-        """An htmx action whose answer has its own template (a structure editor row)."""
+        """A POST whose answer has its own template (a structure editor row, "Начать кэш")."""
         data = {"key": str(key())} | data
         return self.check(url, self.client.post(url, data, headers={"HX-Request": "true"}))
 
@@ -160,6 +166,15 @@ def test_public_and_live_pages(organizer_client, client, club, award_rules):
         Game.objects.filter(pk=tour.pk).update(live_stage=stage)
         pages.get(live("board", tour.pk))
     pages.get(live("results", tour.pk))
+
+    # "Начать кэш" on a finished tournament's sheet, its question about another year, and a refusal
+    # (the live tournament).
+    old = finished_tour("Кило-4", "Лима-4", season=make_season(PAST_YEAR - 2, SeasonKind.TOUR))
+    assert "Начать кэш" in pages.get(reverse("game_detail", args=[old.pk]))
+    ask = pages.post(live("start_cash", old.pk), {})
+    assert "Будет создан сезон" in ask
+    refused = pages.post(live("start_cash", tour.pk), {})
+    assert "после завершения турнира" in refused
 
     # Cash: the exit sheet and a chip stack worth a fractional amount (11 230 chips = 112,30).
     cash = live_game(SeasonKind.CASH)

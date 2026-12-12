@@ -31,4 +31,5 @@ urlpatterns = [
     path("<int:pk>/results/preview/", views.results_preview, name="results_preview"),
     path("<int:pk>/close/", views.close, name="close"),
     path("<int:pk>/cancel/", views.cancel, name="cancel"),
+    path("<int:pk>/cash/", views.start_cash, name="start_cash"),
 ]
