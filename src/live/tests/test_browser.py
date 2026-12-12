@@ -348,10 +348,12 @@ def test_lineup_collect_start_and_bust_confirmation(phone):
     # Step 2: three hand over the entry, Дельта does not.
     expect(page.locator('.step-strip [aria-current="step"]')).to_contain_text("Сбор")
     for name in ("Альфа", "Браво", "Чарли"):
-        page.get_by_label(f"Вход: {name}").click()
-        expect(page.get_by_label(f"Вход: {name}")).to_have_attribute("aria-pressed", "true")
+        page.get_by_role("button", name=f"Вход: {name}").click()
+        row = page.locator(".live-row", has_text=name)
+        expect(row.locator(".entry-mark")).to_be_visible()
+        expect(page.get_by_role("button", name=f"Вход: {name}")).to_have_count(0)
     expect(page.locator(".stat-strip")).to_contain_text("Собрано300")
-    expect(page.get_by_label("Вход: Дельта")).to_have_attribute("aria-pressed", "false")
+    expect(page.get_by_role("button", name="Вход: Дельта")).to_be_enabled()
     assert_fits(page)
 
     # The start asks first: one has not paid.

@@ -1,0 +1,8 @@
+{% comment %}The answer to one entry mark: its row, the totals, the bar and the toast, all out of
+band (the server says HX-Reswap: none), so the rest of the list stays under the finger. Each piece
+is rendered anew, with fresh keys. A player no longer in this game gets the whole board instead.{% endcomment %}
+{% include "live/_collect_row.html" %}
+{% include "live/_collect_totals.html" %}
+{% include "live/_collect_bar.html" %}
+{% include "live/_toast.html" with undo_target="board" %}
+{% if close_sheet %}<div id="sheet" hx-swap-oob="true"></div>{% endif %}

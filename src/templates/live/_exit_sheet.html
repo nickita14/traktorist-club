@@ -7,7 +7,7 @@
   </div>
   {% load ledger %}
   <p class="text-sm text-muted">Закупка <span class="font-num num-run">{{ result.buyin|money }}</span>{% if result.payout %} · уже выдано <span class="font-num num-run">{{ result.payout|money }}</span>{% endif %}</p>
-  <form hx-post="{% url 'live:exit' game.pk result.pk %}" hx-target="#board" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]" hx-disinherit="hx-disabled-elt">
+  <form data-result="{{ result.pk }}" hx-post="{% url 'live:exit' game.pk result.pk %}" hx-target="#board" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]" hx-disinherit="hx-disabled-elt">
     {{ form.key }}
     {% url 'live:exit_preview' game.pk result.pk as preview_url %}
     <div class="exit-inputs">

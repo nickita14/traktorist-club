@@ -1,11 +1,12 @@
 {% comment %}Out-of-band: what just happened, with "отменить" for a few seconds (CSS hides it). "×", a
-sideways swipe or Escape removes it earlier (assets/js/live.js).{% endcomment %}
+sideways swipe or Escape removes it earlier (assets/js/live.js). No transition on the collection:
+it would hold the page for a moment while the organizer taps down the list.{% endcomment %}
 <div id="toast" hx-swap-oob="true">
   {% if toast_message %}
     <div class="toast{% if toast_warning %} toast-warn{% endif %}" role="status">
       <span class="toast-text">{{ toast_message }}</span>
       {% if toast_action %}
-        <form hx-post="{% url 'live:undo' game.pk toast_action.pk %}" hx-target="#{{ undo_target }}" hx-swap="outerHTML transition:true" hx-include="#search" hx-disabled-elt="find button">
+        <form{% if toast_action.result_id %} data-result="{{ toast_action.result_id }}"{% endif %} hx-post="{% url 'live:undo' game.pk toast_action.pk %}" hx-target="#{{ undo_target }}" hx-swap="outerHTML{% if game.live_stage != "collect" %} transition:true{% endif %}" hx-include="#search" hx-disabled-elt="find button">
           <button type="submit" class="btn-link">отменить</button>
         </form>
       {% endif %}
