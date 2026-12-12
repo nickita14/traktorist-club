@@ -248,6 +248,11 @@ class CoverType(models.TextChoices):
     WEBP = "image/webp", "webp"
 
 
+class IconType(models.TextChoices):
+    PNG = "image/png", "png"
+    WEBP = "image/webp", "webp"
+
+
 # The accent is drawn on ink (the break screen): large text and markers, so 3:1 (WCAG AA large).
 ACCENT_MIN_CONTRAST = 3.0
 HEX_COLOR = RegexValidator(r"^#[0-9a-fA-F]{6}$", "Цвет в виде #RRGGBB.")
@@ -259,7 +264,14 @@ class Theme(models.Model):
         "включена",
         default=False,
         help_text="Включённая тематика одна: эта выключит остальные. "
-        "Без тематики табло объявляет по-клубному.",
+        "Она главнее тематики по умолчанию. Без тематики табло объявляет по-клубному.",
+    )
+    is_default = models.BooleanField(
+        "по умолчанию",
+        default=False,
+        db_default=False,
+        help_text="Играет, когда ни одна тематика не включена; включённая тематика вечера "
+        "главнее. Такая тематика одна: эта снимет отметку с остальных.",
     )
     tips = models.TextField(
         "советы на перерыв",
@@ -277,15 +289,27 @@ class Theme(models.Model):
         help_text="Цвет названия, разделителя и метки совета на экране перерыва. "
         "Пусто: как обычно.",
     )
+    level_sound = models.ForeignKey(
+        "ThemeSound",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="level_themes",
+        verbose_name="смена уровня",
+        help_text="Звучит при каждой смене уровня вместо встроенного гонга.",
+    )
     updated_at = models.DateTimeField("изменена", auto_now=True)
 
     class Meta:
         verbose_name = "тематика"
         verbose_name_plural = "тематики"
-        ordering = ["-is_active", "name"]
+        ordering = ["-is_active", "-is_default", "name"]
         constraints = [
             models.UniqueConstraint(
                 fields=["is_active"], condition=Q(is_active=True), name="theme_one_active"
+            ),
+            models.UniqueConstraint(
+                fields=["is_default"], condition=Q(is_default=True), name="theme_one_default"
             ),
         ]
 
@@ -312,14 +336,20 @@ class Theme(models.Model):
                 )
 
     def validate_constraints(self, exclude=None):
-        # Activating a theme switches the active one off in save(), so the one-active rule is no
-        # form error.
-        super().validate_constraints(exclude={*(exclude or ()), "is_active"})
+        # Activating a theme (or making it the default) switches the other one off in save(), so
+        # the one-active and one-default rules are no form errors.
+        super().validate_constraints(exclude={*(exclude or ()), "is_active", "is_default"})
 
     def save(self, *args, **kwargs):
+        # Only a save that writes the flag switches the other theme off: one limited by
+        # update_fields to other fields leaves both flags as they are in the database.
+        fields = kwargs.get("update_fields")
+        written = set(fields) if fields is not None else {"is_active", "is_default"}
         with transaction.atomic():
-            if self.is_active:
+            if self.is_active and "is_active" in written:
                 Theme.objects.filter(is_active=True).exclude(pk=self.pk).update(is_active=False)
+            if self.is_default and "is_default" in written:
+                Theme.objects.filter(is_default=True).exclude(pk=self.pk).update(is_default=False)
             super().save(*args, **kwargs)
 
 
@@ -378,6 +408,39 @@ class ThemeCover(models.Model):
 
     def __str__(self) -> str:
         return f"{self.theme}: обложка"
+
+
+class ThemeProgressIcon(models.Model):
+    """A theme's progress icon (Значок прогресса): a small picture with a transparent background
+    that rides the display's level progress bar instead of the built-in tractor.
+
+    Kept like the cover: its own row, so loading a theme never reads the bytes, served by its
+    hash (``live.views.tablo_progress_icon``); two themes may share an icon.
+    """
+
+    theme = models.OneToOneField(
+        Theme, on_delete=models.CASCADE, related_name="progress_icon", verbose_name="тематика"
+    )
+    content_type = models.CharField("формат", max_length=20, choices=IconType)
+    size = models.PositiveIntegerField("размер, байт")
+    width = models.PositiveSmallIntegerField("ширина, px")
+    height = models.PositiveSmallIntegerField("высота, px")
+    sha256 = models.CharField("хеш", max_length=64, db_index=True, editable=False)
+    data = models.BinaryField("данные")
+    created_at = models.DateTimeField("загружен", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "значок прогресса"
+        verbose_name_plural = "значки прогресса"
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(content_type__in=IconType.values),
+                name="themeprogressicon_type_valid",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.theme}: значок прогресса"
 
 
 class ThemeEvent(models.Model):

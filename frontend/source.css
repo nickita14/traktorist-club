@@ -1725,7 +1725,8 @@
     flex: 1;
   }
 
-  /* The game's blind structure on the phone: number, small, big, ante, minutes. */
+  /* The game's blind structure on the phone: number, small, big, minutes (no ante: the club
+     plays without). */
   .bulk-minutes {
     display: flex;
     flex-wrap: wrap;
@@ -1751,12 +1752,12 @@
     gap: 0.25rem;
   }
 
-  /* Four number columns wide enough for 5-digit blinds (20000) at 390px. */
+  /* Three number columns wide enough for 5-digit blinds (20000) at 390px. */
   .blinds-head,
   .blinds-row,
   .blinds-add {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) repeat(4, 4rem);
+    grid-template-columns: minmax(0, 1fr) repeat(3, 4.5rem);
     gap: 0.375rem;
     align-items: center;
   }
@@ -1786,7 +1787,28 @@
   }
 
   .blinds-span {
-    grid-column: span 3;
+    grid-column: span 2;
+  }
+
+  /* A row the server refused while focus stayed in it: its fields hold what was not saved
+     (assets/js/live.js adds the class and the note until a save succeeds). */
+  .blinds-row-unsaved {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .blinds-unsaved-note {
+    grid-column: 1 / -1;
+    color: var(--accent);
+    font-size: var(--text-sm);
+    text-align: left;
+    word-spacing: normal;
+  }
+
+  /* A field focused by "Далее" or after "+ Уровень" stops above the sticky bottom bar. */
+  .blinds-row input,
+  .blinds-add input {
+    scroll-margin-block: 1rem 6rem;
   }
 
   .blinds-row-played {
@@ -1822,7 +1844,7 @@
   }
 
   .blinds-label {
-    grid-column: span 3;
+    grid-column: span 2;
   }
 
   .blinds-addon {
@@ -1868,14 +1890,38 @@
   }
 
   /* The blind timer display (табло): a laptop at the table, landscape. Sizes follow the
-     viewport: the time is about 230px tall at 1280 wide. */
+     viewport: the time is about 230px tall at 1280 wide. Dark "felt" (tokens.css, display only)
+     so a screen in a dim room does not glare; the board's colors are the --tablo-* variables
+     below, which the last minute (.tablo-last-minute) turns red in one place. */
   .tablo {
+    --tablo-bg: var(--felt);
+    --tablo-text: var(--paper);
+    --tablo-muted: var(--felt-muted);
+    --tablo-line: var(--felt-rule);
+    --tablo-dim: var(--felt-muted);
+    --tablo-track: var(--felt-rule);
+    --tablo-fill: var(--paper);
+    --tablo-stamp-bg: var(--accent);
+    --tablo-stamp-text: var(--paper);
     display: flex;
     flex-direction: column;
     min-height: 100vh;
     padding: 1.5vw 2.5vw;
-    background: var(--paper);
-    color: var(--ink);
+    background: var(--tablo-bg);
+    color: var(--tablo-text);
+  }
+
+  /* The last minute of a level (live.clock.Clock.last_minute, never on a break): the stamp red
+     with paper text. An instant switch, no animation. The band and headline overlays, later in
+     this file, still set their own page tint over it. */
+  .tablo.tablo-last-minute {
+    --tablo-bg: var(--accent);
+    --tablo-muted: var(--paper);
+    --tablo-line: color-mix(in srgb, var(--paper) 35%, var(--accent));
+    --tablo-dim: color-mix(in srgb, var(--paper) 70%, var(--accent));
+    --tablo-track: color-mix(in srgb, var(--ink) 45%, var(--accent));
+    --tablo-stamp-bg: var(--paper);
+    --tablo-stamp-text: var(--accent);
   }
 
   .tablo-head {
@@ -1884,7 +1930,7 @@
     align-items: baseline;
     gap: 0.5rem 2rem;
     padding-bottom: 0.75vw;
-    border-bottom: 3px double var(--ink);
+    border-bottom: 3px double var(--tablo-line);
     font-family: var(--font-stack-head);
     font-size: clamp(1rem, 1.6vw, 1.75rem);
     letter-spacing: var(--tracking-label);
@@ -1899,8 +1945,9 @@
   .tablo-offline {
     margin-left: auto;
     padding: 0 0.5rem;
-    border: 1px solid var(--accent);
-    color: var(--accent);
+    border: 1px solid var(--paper);
+    background: var(--accent);
+    color: var(--paper);
     font-size: 0.75em;
   }
 
@@ -1915,7 +1962,7 @@
   .tablo-level,
   .tablo-label,
   .tablo-facts dt {
-    color: var(--muted);
+    color: var(--tablo-muted);
     font-family: var(--font-stack-head);
     letter-spacing: var(--tracking-caps);
     text-transform: uppercase;
@@ -1937,7 +1984,7 @@
   }
 
   .tablo-is-paused .tablo-clock {
-    color: var(--faint);
+    color: var(--tablo-dim);
   }
 
   .tablo-stamp {
@@ -1946,7 +1993,9 @@
     left: 50%;
     padding: 0.5vw 2vw;
     border-width: 0.6vw;
-    background: color-mix(in srgb, var(--paper) 80%, transparent);
+    border-color: var(--tablo-stamp-text);
+    background: var(--tablo-stamp-bg);
+    color: var(--tablo-stamp-text);
     font-size: min(7vw, 14vh);
     transform: translate(-50%, -50%) rotate(-8deg);
   }
@@ -1955,32 +2004,85 @@
     display: none;
   }
 
+  /* The bar and its rider (live/_progress_rider.html): the track holds the margins and leaves
+     room above the bar for the rider, whose wheels stand on the bar's top edge and whose front
+     follows the fill edge (tablo.js sets --progress, 0 to 1, in the frame that sets the bar). It
+     never covers the bar: paper on the paper fill would vanish. Clamped to the bar's ends. */
+  .tablo-progress-track {
+    --bar-h: clamp(12px, 2.4vh, 28px);
+    --rider-h: calc(var(--bar-h) * 1.6);
+    --rider-w: calc(var(--rider-h) * 58 / 40);
+    position: relative;
+    margin-block: 0.4vw 1.5vw;
+    padding-top: var(--rider-h);
+  }
+
+  .tablo-progress-rider {
+    position: absolute;
+    top: 0;
+    left: clamp(0px, calc(var(--progress, 0) * 100% - var(--rider-w)), calc(100% - var(--rider-w)));
+    width: var(--rider-w);
+    height: var(--rider-h);
+  }
+
+  .tablo-progress-rider > :is(svg, img) {
+    display: block;
+    width: 100%;
+    height: 100%;
+    transform-origin: 50% 100%;
+  }
+
+  .tablo-progress-rider > [hidden] {
+    display: none;
+  }
+
+  .tablo-tractor-body {
+    fill: var(--tablo-fill);
+  }
+
+  /* The cut-outs take the surface behind the rider: felt, red in the last minute, ink on the
+     break screen. */
+  .tablo-tractor-hole {
+    fill: var(--tablo-bg);
+  }
+
+  /* A theme's own image keeps its proportions, standing on the bar at the fill edge. */
+  .tablo-progress-icon {
+    object-fit: contain;
+    object-position: right bottom;
+  }
+
+  /* The level's time, thick enough to read across the room; square ends. */
   .tablo-progress {
     display: block;
     width: 100%;
-    height: 4px;
-    margin-block: 1vw 1.5vw;
+    height: var(--bar-h, clamp(12px, 2.4vh, 28px));
+    margin: 0;
     border: 0;
+    border-radius: 0;
     appearance: none;
-    background: var(--rule);
-    color: var(--ink);
+    background: var(--tablo-track);
+    color: var(--tablo-fill);
   }
 
   .tablo-progress::-webkit-progress-bar {
-    background: var(--rule);
+    border-radius: 0;
+    background: var(--tablo-track);
   }
 
   .tablo-progress::-webkit-progress-value {
-    background: var(--ink);
+    border-radius: 0;
+    background: var(--tablo-fill);
   }
 
   .tablo-progress::-moz-progress-bar {
-    background: var(--ink);
+    border-radius: 0;
+    background: var(--tablo-fill);
   }
 
   .tablo-blinds {
-    border-top: 1px solid var(--ink);
-    border-bottom: 1px solid var(--ink);
+    border-top: 1px solid var(--tablo-line);
+    border-bottom: 1px solid var(--tablo-line);
   }
 
   .tablo-now,
@@ -2003,14 +2105,9 @@
     font-size: clamp(0.875rem, 1.3vw, 1.5rem);
   }
 
-  .tablo-ante {
-    color: var(--ink);
-    font-size: 0.45em;
-  }
-
   .tablo-next {
-    border-top: 1px solid var(--rule);
-    color: var(--muted);
+    border-top: 1px solid var(--tablo-line);
+    color: var(--tablo-muted);
     font-size: min(3.2vw, 6.5vh);
   }
 
@@ -2021,13 +2118,13 @@
 
   .tablo-break .tablo-now > span:last-child {
     width: 100%;
-    color: var(--muted);
+    color: var(--tablo-muted);
     font-size: 0.4em;
   }
 
   .tablo-note {
     margin-top: 1vw;
-    color: var(--muted);
+    color: var(--tablo-muted);
     font-size: clamp(1rem, 1.6vw, 1.75rem);
     font-style: italic;
   }
@@ -2037,12 +2134,12 @@
     flex-direction: column;
     gap: 1.5vw;
     padding-left: 2vw;
-    border-left: 1px solid var(--rule);
+    border-left: 1px solid var(--tablo-line);
   }
 
   .tablo-facts > div {
     padding-block: 0.75vw;
-    border-bottom: 1px solid var(--rule);
+    border-bottom: 1px solid var(--tablo-line);
   }
 
   .tablo-facts dt {
@@ -2056,7 +2153,7 @@
   }
 
   .tablo-sub {
-    color: var(--muted);
+    color: var(--tablo-muted);
     font-size: clamp(0.875rem, 1.3vw, 1.5rem);
   }
 
@@ -2064,6 +2161,19 @@
     display: grid;
     gap: 0.75rem;
     margin-top: auto;
+  }
+
+  /* The organizer's buttons on felt: paper outlines, the main one filled. */
+  .tablo .btn {
+    border-color: var(--paper);
+    background: var(--tablo-bg);
+    color: var(--paper);
+  }
+
+  .tablo .btn:active,
+  .tablo .btn-primary {
+    background: var(--paper);
+    color: var(--tablo-bg);
   }
 
   .tablo-controls .btn {
@@ -2083,8 +2193,13 @@
 
   .tablo-message {
     min-height: 1.5em;
-    color: var(--accent);
     font-size: var(--text-sm);
+  }
+
+  .tablo-message:not(:empty) {
+    padding: 0.25rem 0.5rem;
+    background: var(--accent);
+    color: var(--paper);
   }
 
   .tablo-sound {
@@ -2093,9 +2208,9 @@
     left: 50%;
     min-height: 2.75rem;
     padding: 0.5rem 1.25rem;
-    border: 1px solid var(--ink);
-    background: var(--surface);
-    color: var(--ink);
+    border: 1px solid var(--felt-muted);
+    background: var(--felt);
+    color: var(--paper);
     font-family: var(--font-stack-head);
     letter-spacing: var(--tracking-label);
     text-transform: uppercase;
@@ -3229,8 +3344,8 @@
 
   .tablo-overlay-stamp .tablo-overlay-note {
     padding-top: 1.5vh;
-    border-top: 1px solid var(--ink);
-    color: var(--muted);
+    border-top: 1px solid var(--felt-rule);
+    color: var(--felt-muted);
   }
 
   /* band and headline: the board goes grey or dim, a dark band carries a big caption. */
@@ -3242,13 +3357,11 @@
     filter: brightness(0.55);
   }
 
-  /* The paper is the page's own background, which a filter on the board does not reach. */
-  .tablo.tablo-overlay-band {
-    background: color-mix(in srgb, var(--paper) 40%, var(--ink));
-  }
-
+  /* The felt (or the last minute's red) is the page's own background, which a filter on the
+     board does not reach. */
+  .tablo.tablo-overlay-band,
   .tablo.tablo-overlay-headline {
-    background: color-mix(in srgb, var(--paper) 55%, var(--ink));
+    background: color-mix(in srgb, var(--felt) 60%, var(--ink));
   }
 
   :is(.tablo-overlay-band, .tablo-overlay-headline) .tablo-overlay-box {
@@ -3302,6 +3415,7 @@
     width: 100%;
     padding: 2.5vh 3vw;
     border-top: 0.6vh solid var(--poster-red);
+    outline: 1px solid var(--felt-rule);
     background: var(--ink);
     color: var(--paper);
     text-align: left;
@@ -3424,6 +3538,14 @@
     white-space: nowrap;
   }
 
+  /* The break's own bar under its clock: paper on felt-rule whatever the theme's accent. */
+  .tablo-break-screen-track {
+    --tablo-bg: var(--ink);
+    --tablo-track: var(--felt-rule);
+    --tablo-fill: var(--paper);
+    margin-block: 2vh 3vh;
+  }
+
   .tablo-break-screen-next {
     color: var(--rule);
     font-family: var(--font-stack-head);
@@ -3521,6 +3643,11 @@
     font-size: calc(24 * var(--break-px));
   }
 
+  .tablo-break-screen-split .tablo-break-screen-track {
+    --bar-h: calc(18 * var(--break-px));
+    margin-block: calc(16 * var(--break-px)) calc(20 * var(--break-px));
+  }
+
   .tablo-break-screen-split .tablo-tip {
     order: 1;
     align-self: stretch;
@@ -3589,8 +3716,9 @@
     align-items: center;
     gap: 0.5rem;
     padding: 0.5rem 2.5vw;
-    border-bottom: 1px solid var(--ink);
-    background: var(--surface);
+    border-bottom: 1px solid var(--felt-rule);
+    background: var(--felt);
+    color: var(--paper);
     font-family: var(--font-stack-head);
   }
 
@@ -3605,7 +3733,7 @@
     flex-basis: 100%;
     min-height: 1.25em;
     margin: 0;
-    color: var(--muted);
+    color: var(--felt-muted);
     font-size: var(--text-sm);
   }
 
@@ -3652,6 +3780,11 @@
     .tablo-break-screen.is-entering .tablo-tip-text {
       animation: tablo-overlay-in 0.4s ease-out both;
     }
+
+    /* The rider bobs while the clock runs; paused or finished it stands still. */
+    .tablo-is-running .tablo-progress-rider > :is(svg, img) {
+      animation: tablo-rider-bob 1.6s ease-in-out infinite;
+    }
   }
 }
 
@@ -3687,6 +3820,16 @@
   to {
     opacity: 1;
     transform: scaleY(1);
+  }
+}
+
+@keyframes tablo-rider-bob {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-1.5px) rotate(-1.5deg);
   }
 }
 

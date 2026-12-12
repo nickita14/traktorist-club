@@ -1,9 +1,11 @@
 """The blind timer in a real browser: the display counting on its own, offline and back, edits
-from the phone reaching it, its controls, and the phone screens. Every page is checked for CSP
+from the phone reaching it, its controls, its felt colors, the level's progress bar, the last
+minute in red, the level change gong, and the phone screens. Every page is checked for CSP
 violations."""
 
 import datetime
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -14,7 +16,7 @@ from club.models import SeasonKind
 from club.tests.factories import make_structure
 from conftest import COLLECT_CSP_VIOLATIONS
 from live import actions
-from live.models import BlindTimer
+from live.models import BlindTimer, EventKind, OverlayStyle, Theme, ThemeEvent
 from live.tests.conftest import key, live_game, seat
 from live.tests.test_browser import assert_clean, assert_touch_targets, phone  # noqa: F401
 
@@ -78,6 +80,36 @@ def public_url(game):
     return reverse("tablo_public", args=[BlindTimer.objects.get(game=game).display_token])
 
 
+def left(game, seconds, *, position=1, minutes=1):
+    """Run the clock at ``position`` (a row of ``minutes``) with ``seconds`` to go."""
+    started = timezone.now() - datetime.timedelta(seconds=minutes * 60 - seconds)
+    BlindTimer.objects.filter(game=game).update(
+        position=position, started_at=started, paused_at=None
+    )
+
+
+def until(page, expression, timeout=5000):
+    """Poll ``expression`` until it is true. Not wait_for_function: under the strict CSP its
+    polling evaluates a string, which 'unsafe-eval' would have to allow."""
+    for _ in range(timeout // 100):
+        if page.evaluate(expression):
+            return
+        page.wait_for_timeout(100)
+    raise AssertionError(f"still false after {timeout} ms: {expression}")
+
+
+def computed(page, selector, prop):
+    return page.locator(selector).first.evaluate(f"el => getComputedStyle(el).{prop}")
+
+
+# tokens.css: the display's felt and the stamp red of the last minute.
+FELT_RGB = "rgb(22, 33, 27)"
+FELT_MUTED_RGB = "rgb(168, 176, 162)"
+PAPER_RGB = "rgb(242, 237, 227)"
+ACCENT_RGB = "rgb(179, 38, 30)"
+LAST_MINUTE = re.compile(r"\btablo-last-minute\b")
+
+
 def test_js_clock_matches_the_python_cases(laptop):
     game = timed_game()
     page = laptop(public_url(game), signed_in=False)
@@ -94,7 +126,8 @@ def test_js_clock_matches_the_python_cases(laptop):
             const c = BlindClock.clockAt(levels, position, at(started), at(paused), now);
             return {position: c.current.position, remaining: c.remaining / 1000,
                     finished: c.finished,
-                    until_break: c.untilBreak === null ? null : c.untilBreak / 1000};
+                    until_break: c.untilBreak === null ? null : c.untilBreak / 1000,
+                    last_minute: c.lastMinute};
         })""",
         CASES,
     )
@@ -138,14 +171,12 @@ def test_phone_edits_reach_the_display(laptop, fast_sync):
     page = laptop(public_url(game), signed_in=False)
     expect(page.locator("[data-until-break]")).to_have_text("01:50")
     expect(page.locator("[data-blinds-next]")).to_have_text("50 / 100")
-    expect(page.locator("[data-ante-next]")).to_contain_text("10")
 
     actions.edit_level(game.pk, key(), None, 2, minutes=5, small=75, big=150, ante=0)
     actions.add_level(game.pk, key(), None, small=200, big=400, ante=0, minutes=1)
 
     expect(page.locator("[data-until-break]")).to_contain_text("05:", timeout=4000)
     expect(page.locator("[data-blinds-next]")).to_have_text("75 / 150")
-    expect(page.locator("[data-ante-next]")).to_be_hidden()
     expect(page.locator("[data-level-line]")).to_contain_text("из 4")
     expect(page.locator("[data-until-break-note]")).to_have_text("после 2-го уровня · аддон")
     assert_clean(page)
@@ -335,3 +366,190 @@ def test_bottom_bar_goes_back_to_the_board(phone):  # noqa: F811
 
     bar.get_by_role("link", name="← К игре").click()
     page.wait_for_url(f"**{reverse('live:board', args=[game.pk])}")
+
+
+# Two-minute levels: outside the last minute.
+LONGER = [(25, 50, 2), (50, 100, 2, 10), ("Перерыв · аддон", 1, "addon"), (100, 200, 2)]
+
+
+def test_board_is_felt_with_paper_text(laptop):
+    game = timed_game(rows=LONGER)
+    left(game, 100, minutes=2)
+    page = laptop(public_url(game), signed_in=False)
+    expect(page.locator("[data-clock]")).not_to_have_text("--:--")
+
+    assert computed(page, "body", "backgroundColor") == FELT_RGB
+    assert computed(page, "[data-clock]", "color") == PAPER_RGB
+    assert computed(page, "[data-blinds-now]", "color") == PAPER_RGB
+    assert computed(page, ".tablo-label", "color") == FELT_MUTED_RGB
+    assert computed(page, "[data-level-line]", "color") == FELT_MUTED_RGB
+    assert_clean(page)
+
+
+def progress_and_clock(page, name="progress", clock="clock"):
+    return page.evaluate(
+        f"""() => {{
+            const bar = document.querySelector("[data-{name}]");
+            const [m, s] = document.querySelector("[data-{clock}]").textContent.split(":");
+            return {{value: bar.value, max: bar.max, remaining: Number(m) * 60 + Number(s),
+                     height: bar.getBoundingClientRect().height}};
+        }}"""
+    )
+
+
+def assert_matches_the_clock(bar):
+    # The clock rounds up whole seconds; the bar is fractional: within one second.
+    assert bar["max"] - bar["remaining"] - 0.05 <= bar["value"] <= bar["max"] - bar["remaining"] + 1
+
+
+def test_progress_bar_is_thick_and_follows_the_clock(laptop, fast_sync):
+    game = timed_game(rows=LONGER)
+    left(game, 100, minutes=2)
+    page = laptop(public_url(game), signed_in=False)
+    expect(page.locator("[data-clock]")).not_to_have_text("--:--")
+
+    first = progress_and_clock(page)
+    assert first["height"] >= 12
+    assert first["max"] == 120
+    assert_matches_the_clock(first)
+    page.wait_for_timeout(1500)
+    later = progress_and_clock(page)
+    assert later["value"] > first["value"] + 1
+    assert_matches_the_clock(later)
+    assert computed(page, "[data-progress]", "backgroundColor") == "rgb(52, 68, 58)"  # felt-rule
+
+    # On a break of the board (no theme): the same bar, counting the break.
+    running(game, left_seconds=30, position=3)
+    expect(page.locator("[data-break]")).to_be_visible(timeout=4000)
+    page.wait_for_timeout(300)
+    on_break = progress_and_clock(page)
+    assert on_break["max"] == 60
+    assert 29 <= on_break["value"] <= 32
+    assert_matches_the_clock(on_break)
+    assert_clean(page)
+
+
+def test_break_screen_has_its_progress_bar(laptop, fast_sync):
+    created = Theme.objects.create(name="Проверочная", is_active=True, tips="первый")
+    ThemeEvent.objects.create(
+        theme=created,
+        kind=EventKind.BREAK,
+        title="Перекур",
+        style=OverlayStyle.FULLSCREEN,
+        seconds=0,
+    )
+    game = timed_game()
+    running(game, left_seconds=45, position=3)
+    page = laptop(public_url(game), signed_in=False)
+
+    expect(page.locator("[data-break-screen]")).to_be_visible(timeout=4000)
+    page.wait_for_timeout(300)
+    bar = progress_and_clock(page, "break-screen-progress", "break-screen-clock")
+    assert bar["height"] >= 12
+    assert bar["max"] == 60
+    assert_matches_the_clock(bar)
+    assert_clean(page)
+
+
+def test_last_minute_turns_the_board_red(laptop, fast_sync, client):
+    rows = [(25, 50, 2), (50, 100, 5), ("Перерыв", 2), (100, 200, 5)]
+    game = timed_game(rows=rows)
+    left(game, 65, minutes=2)
+    assert "tablo-last-minute" not in client.get(public_url(game)).content.decode()
+    page = laptop(public_url(game), signed_in=False)
+    body = page.locator("body")
+    expect(page.locator("[data-clock]")).not_to_have_text("--:--")
+    expect(body).not_to_have_class(LAST_MINUTE)
+    assert computed(page, "body", "backgroundColor") == FELT_RGB
+
+    left(game, 59, minutes=2)
+    # The server renders it on the first frame too.
+    assert "tablo-last-minute" in client.get(public_url(game)).content.decode()
+    expect(body).to_have_class(LAST_MINUTE, timeout=2500)
+    assert computed(page, "body", "backgroundColor") == ACCENT_RGB
+    assert computed(page, "[data-clock]", "color") == PAPER_RGB
+    assert computed(page, ".tablo-label", "color") == PAPER_RGB
+
+    # Paused inside the last minute: still red, the stamp a paper plaque.
+    actions.set_paused(game.pk, key(), None, True)
+    expect(page.locator("[data-paused-stamp]")).to_be_visible(timeout=3000)
+    expect(body).to_have_class(LAST_MINUTE)
+    assert computed(page, "[data-paused-stamp]", "backgroundColor") == PAPER_RGB
+    assert computed(page, "[data-paused-stamp]", "color") == ACCENT_RGB
+
+    # The level changes: back to felt.
+    left(game, 1, minutes=2)
+    expect(page.locator("[data-level-line]")).to_contain_text("Уровень 2", timeout=4000)
+    expect(body).not_to_have_class(LAST_MINUTE)
+    assert computed(page, "body", "backgroundColor") == FELT_RGB
+
+    # A break's last minute is not red.
+    left(game, 30, position=3, minutes=2)
+    expect(page.locator("[data-break]")).to_be_visible(timeout=4000)
+    page.wait_for_timeout(500)
+    expect(body).not_to_have_class(LAST_MINUTE)
+    assert computed(page, "body", "backgroundColor") == FELT_RGB
+    assert_clean(page)
+
+
+def test_no_ante_on_the_display(laptop):
+    game = timed_game(rows=[(25, 50, 20, 5), (50, 100, 20, 10)])
+    page = laptop(public_url(game), signed_in=False)
+    expect(page.locator("[data-blinds-now]")).to_have_text("25 / 50")
+
+    assert "анте" not in page.content().lower()
+    assert page.get_by_text(re.compile("анте", re.IGNORECASE)).count() == 0
+    assert_clean(page)
+
+
+# Records every Web Audio oscillator started: its frequency and when it starts and stops (the
+# context's seconds).
+RECORD_OSCILLATORS = """
+window.oscillators = [];
+const start = OscillatorNode.prototype.start;
+OscillatorNode.prototype.start = function (when = 0) {
+  const entry = { frequency: this.frequency.value, start: when, stop: null };
+  this.recorded = entry;
+  window.oscillators.push(entry);
+  return start.call(this, when);
+};
+const stop = OscillatorNode.prototype.stop;
+OscillatorNode.prototype.stop = function (when = 0) {
+  if (this.recorded) {
+    this.recorded.stop = when;
+  }
+  return stop.call(this, when);
+};
+"""
+
+
+def test_level_change_plays_the_gong(browser, live_server, fast_sync):
+    game = timed_game(rows=[(25, 50, 1), (50, 100, 1), (100, 200, 1)])
+    running(game, left_seconds=2)
+    context = browser.new_context(**LAPTOP)
+    context.add_init_script(COLLECT_CSP_VIOLATIONS)
+    context.add_init_script(RECORD_OSCILLATORS)
+    page = context.new_page()
+    try:
+        page.goto(live_server.url + public_url(game))
+        line = page.locator("[data-level-line]")
+        expect(line).to_contain_text("Уровень 2", timeout=5000)
+        page.wait_for_timeout(300)
+        assert page.evaluate("window.oscillators.length") == 0  # no sound before the tap
+
+        page.locator("[data-sound-prompt]").click()
+        running(game, left_seconds=2, position=2)
+        expect(line).to_contain_text("Уровень 3", timeout=5000)
+        until(page, "window.oscillators.length >= 7", timeout=3000)
+        played = page.evaluate("window.oscillators")
+        assert len({round(entry["frequency"]) for entry in played}) >= 7
+        assert max(entry["stop"] - entry["start"] for entry in played) >= 2
+        # Not the old double beep: no short 880 Hz tone.
+        assert not [
+            entry
+            for entry in played
+            if entry["frequency"] == 880 and entry["stop"] - entry["start"] < 0.3
+        ]
+        assert_clean(page)
+    finally:
+        context.close()

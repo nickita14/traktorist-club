@@ -23,6 +23,7 @@ from django.db.models import F, Max, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
+from club.formatting import format_money
 from club.models import (
     LIVE_STAGES_BY_KIND,
     BlindStructure,
@@ -491,9 +492,33 @@ def eliminate(
             f"Выбыл: {result.player.label}",
             out_order=_next_out_order(),
         )
-        return dataclasses.replace(change, place=in_game)
+        change = dataclasses.replace(change, place=in_game)
+        if in_game == 2:
+            change = _pause_for_the_winner(game, change)
+        return change
 
     return perform(game_pk, key, user, operation)
+
+
+WINNER_PAUSE = "Таймер на паузе: победитель определён."
+
+
+def _pause_for_the_winner(game: Game, change: Change) -> Change:
+    """The bust left one player: a running timer stops, in the same action. Its snapshots go
+    under ``"timer"``; undoing the bust restores the player only (see _undo_change)."""
+    timer = BlindTimer.objects.filter(game=game).first()
+    if timer is None or timer.paused_at is not None:
+        return change
+    now = timezone.now()
+    before = _timer_snapshot(timer)
+    BlindTimer.objects.filter(pk=timer.pk).update(**_pause_values(_clock(timer, now), now))
+    timer.refresh_from_db(fields=TIMER_FIELDS)
+    return dataclasses.replace(
+        change,
+        summary=f"{change.summary}. {WINNER_PAUSE}",
+        before=change.before | {"timer": before},
+        after=change.after | {"timer": _timer_snapshot(timer)},
+    )
 
 
 def restore(game_pk: int, key: uuid.UUID, user, result_pk: int) -> Outcome:
@@ -801,6 +826,12 @@ def _set_timer(timer: BlindTimer, kind: str, summary: str, **values) -> Change:
     return Change(kind, summary, before=before, after=_timer_snapshot(timer))
 
 
+def _pause_values(current: clock.Clock, now: datetime.datetime) -> dict:
+    """The timer fields that stop a running clock (``current``) at ``now``, frozen as it is."""
+    position, started_at = clock.settled(current, None, now)
+    return {"position": position, "started_at": started_at, "paused_at": now}
+
+
 def set_paused(game_pk: int, key: uuid.UUID, user, paused: bool) -> Outcome:
     """Pause or run the clock. The target state is explicit, so a stale screen cannot flip it the
     wrong way."""
@@ -811,16 +842,14 @@ def set_paused(game_pk: int, key: uuid.UUID, user, paused: bool) -> Outcome:
         current = _clock(timer, now)
         if current.paused == paused:
             raise RuleError("Таймер уже на паузе." if paused else "Таймер уже идёт.")
-        position, started_at = clock.settled(current, timer.paused_at, now)
         if paused:
             return _set_timer(
                 timer,
                 ActionKind.PAUSE,
                 f"Таймер: пауза, {_row_name(current.current)}",
-                position=position,
-                started_at=started_at,
-                paused_at=now,
+                **_pause_values(current, now),
             )
+        position, started_at = clock.settled(current, timer.paused_at, now)
         first = position == 1 and started_at == timer.paused_at
         return _set_timer(
             timer,
@@ -880,6 +909,8 @@ def add_minute(game_pk: int, key: uuid.UUID, user) -> Outcome:
 
 LEVEL_FIELDS = ("small_blind", "big_blind", "ante", "minutes", "label", "addon_break")
 MAX_MINUTES = 240
+# A sane ceiling for a blind, far above any real structure and below the column's limit.
+MAX_BLIND = 1_000_000
 
 
 def _level_snapshot(level: TimerLevel) -> dict:
@@ -899,6 +930,8 @@ def _check_minutes(current: clock.Clock, row: clock.Row, minutes: int) -> None:
 def _check_blinds(small: int, big: int, ante: int) -> None:
     if not 1 <= small <= big:
         raise RuleError("Блайнды: малый от 1 и не больше большого.")
+    if big > MAX_BLIND:
+        raise RuleError(f"Блайнды: не больше {format_money(MAX_BLIND)}.")
     if ante < 0:
         raise RuleError("Анте: от 0.")
 
@@ -914,7 +947,8 @@ def edit_level(
     big: int | None = None,
     ante: int | None = None,
 ) -> Outcome:
-    """Set a row's minutes and, for a level, its blinds and ante."""
+    """Set a row's minutes and, for a level, its blinds and ante (``ante=None`` keeps the
+    level's own: the phone editor has no ante field)."""
 
     def operation(game: Game) -> Change:
         timer = _timer(game)
@@ -925,10 +959,11 @@ def edit_level(
         row = next(row for row in current.rows if row.position == position)
         _check_minutes(current, row, minutes)
         values = {"minutes": minutes}
-        if not row.is_break and None not in (small, big, ante):
-            _check_blinds(small, big, ante)
-            values |= {"small_blind": small, "big_blind": big, "ante": ante}
-            changed = (small, big, ante) != (row.small_blind, row.big_blind, row.ante)
+        if not row.is_break and None not in (small, big):
+            new_ante = row.ante if ante is None else ante
+            _check_blinds(small, big, new_ante)
+            values |= {"small_blind": small, "big_blind": big, "ante": new_ante}
+            changed = (small, big, new_ante) != (row.small_blind, row.big_blind, row.ante)
             if changed and row == current.current and not current.fix_blinds_open:
                 raise RuleError(
                     "Блайнды идущего уровня правят только на паузе или в первую минуту."
@@ -1080,6 +1115,10 @@ def undo(action_pk: int, user) -> Outcome:
 
 CHANGED_SINCE = "Отменить нельзя: после этого запись уже изменили."
 TIMER_LEFT = "Этап вернули, таймер оставили как есть."
+# Undoing the bust that paused the timer for the winner: the player comes back, the timer stays
+# as it is (paused, unless the organizer ran it since).
+PAUSE_KEPT = "Игрока вернули. Таймер на паузе: запустите его."
+PLAYER_BACK = "Игрока вернули."
 
 
 def _superseded(game: Game, action: LiveAction) -> bool:
@@ -1148,13 +1187,17 @@ def _undo_change(game: Game, action: LiveAction) -> str | None:
     elif action.kind == ActionKind.UNSEAT:
         changed = 0 if _superseded(game, action) else _reseat(game, action.before)
     else:
+        # A bust that paused the timer for the winner: only the result is restored.
+        before = {field: value for field, value in action.before.items() if field != "timer"}
+        after = {field: value for field, value in action.after.items() if field != "timer"}
         try:
             with transaction.atomic():
-                changed = Result.objects.filter(pk=action.result_id, **action.after).update(
-                    **action.before
-                )
+                changed = Result.objects.filter(pk=action.result_id, **after).update(**before)
         except IntegrityError:
             changed = 0  # the old out_order was taken by someone else meanwhile
+        if changed and "timer" in action.before:
+            paused = BlindTimer.objects.filter(game=game, paused_at__isnull=False).exists()
+            return PAUSE_KEPT if paused else PLAYER_BACK
     if not changed:
         raise RuleError(CHANGED_SINCE)
     return None

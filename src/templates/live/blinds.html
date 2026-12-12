@@ -5,5 +5,6 @@
 {% block page %}
   {% url 'live:board' game.pk as back_url %}
   {% include "live/_bar.html" with back_url=back_url back_label="К игре" label="Блайнды" %}
+  {% include "live/_theme_line.html" %}
   {% include "live/_blinds.html" %}
 {% endblock %}

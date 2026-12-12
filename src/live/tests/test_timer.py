@@ -556,6 +556,137 @@ class TestFinalStageLeavesAddonBreak:
         assert where(at_addon) == (4, "10:00")
 
 
+class TestWinnerPause:
+    """The bust that leaves one player stops a running timer, in the same action."""
+
+    @pytest.fixture
+    def three(self, timed, frozen):
+        """The timed tournament with three players, its timer running 5 minutes into level 2."""
+        players = seat(timed, "Альфа", "Браво", "Чарли")
+        run(timed)
+        frozen.advance(minutes=25)
+        assert where(timed) == (2, "15:00")
+        return timed, players
+
+    def bust(self, game, result, same=None):
+        return actions.eliminate(game.pk, same or key(), None, result.pk)
+
+    def test_last_bust_pauses(self, three, frozen):
+        game, (alpha, bravo, _) = three
+        self.bust(game, alpha)
+        frozen.advance(minutes=1)
+        assert not state(game).paused
+
+        outcome = self.bust(game, bravo)
+        frozen.advance(minutes=3)
+
+        assert state(game).paused
+        assert where(game) == (2, "14:00")
+        timer = BlindTimer.objects.get(game=game)
+        assert timer.paused_at == START + datetime.timedelta(minutes=26)
+        assert outcome.action.kind == ActionKind.ELIMINATE
+        assert outcome.action.summary == "Выбыл: Браво. Таймер на паузе: победитель определён."
+        assert outcome.action.place == 2
+        assert LiveAction.objects.filter(kind=ActionKind.PAUSE).count() == 0
+
+    def test_snapshots(self, three):
+        game, (alpha, bravo, _) = three
+        self.bust(game, alpha)
+        before = actions._timer_snapshot(BlindTimer.objects.get(game=game))
+        action = self.bust(game, bravo).action
+        assert action.before["timer"] == before
+        assert action.after["timer"] == actions._timer_snapshot(BlindTimer.objects.get(game=game))
+        assert action.after["timer"]["paused_at"] is not None
+        assert action.after["out_order"] == 2
+
+    def test_earlier_busts_do_not_pause(self, three):
+        game, (alpha, *_) = three
+        action = self.bust(game, alpha).action
+        assert not state(game).paused
+        assert "timer" not in action.before
+        assert action.summary == "Выбыл: Альфа"
+
+    def test_paused_timer_is_left_alone(self, three, frozen):
+        game, (alpha, bravo, _) = three
+        self.bust(game, alpha)
+        pause(game)
+        snapshot = actions._timer_snapshot(BlindTimer.objects.get(game=game))
+        frozen.advance(minutes=2)
+        action = self.bust(game, bravo).action
+        assert actions._timer_snapshot(BlindTimer.objects.get(game=game)) == snapshot
+        assert "timer" not in action.before
+        assert action.summary == "Выбыл: Браво"
+
+    def test_without_a_timer(self, frozen):
+        game = live_game(SeasonKind.TOUR)
+        alpha, bravo = seat(game, "Альфа", "Браво")
+        action = actions.eliminate(game.pk, key(), None, alpha.pk).action
+        assert action.summary == "Выбыл: Альфа"
+        assert "timer" not in action.before
+
+    def test_same_key_pauses_once(self, three, frozen):
+        game, (alpha, bravo, _) = three
+        self.bust(game, alpha)
+        same = key()
+        first = self.bust(game, bravo, same)
+        frozen.advance(minutes=1)
+        again = self.bust(game, bravo, same)
+        assert (first.replayed, again.replayed) == (False, True)
+        assert BlindTimer.objects.get(game=game).paused_at == START + datetime.timedelta(minutes=25)
+        assert LiveAction.objects.filter(kind=ActionKind.ELIMINATE).count() == 2
+
+    def test_undo_keeps_the_pause(self, three, frozen):
+        game, (alpha, bravo, _) = three
+        self.bust(game, alpha)
+        outcome = self.bust(game, bravo)
+        paused = actions._timer_snapshot(BlindTimer.objects.get(game=game))
+        frozen.advance(minutes=1)
+
+        undone = actions.undo(outcome.action.pk, None)
+
+        assert undone.note == "Игрока вернули. Таймер на паузе: запустите его."
+        bravo.refresh_from_db()
+        assert bravo.out_order is None
+        assert actions._timer_snapshot(BlindTimer.objects.get(game=game)) == paused
+
+    def test_undo_after_a_resume_leaves_the_timer_running(self, three, frozen):
+        game, (alpha, bravo, _) = three
+        self.bust(game, alpha)
+        outcome = self.bust(game, bravo)
+        frozen.advance(minutes=1)
+        run(game)
+        frozen.advance(minutes=1)
+        running = actions._timer_snapshot(BlindTimer.objects.get(game=game))
+
+        undone = actions.undo(outcome.action.pk, None)
+
+        assert undone.note == "Игрока вернули."
+        bravo.refresh_from_db()
+        assert bravo.out_order is None
+        assert actions._timer_snapshot(BlindTimer.objects.get(game=game)) == running
+        assert where(game) == (2, "14:00")
+
+    def test_restore_keeps_the_pause(self, three):
+        game, (alpha, bravo, _) = three
+        self.bust(game, alpha)
+        self.bust(game, bravo)
+        paused = actions._timer_snapshot(BlindTimer.objects.get(game=game))
+        outcome = actions.restore(game.pk, key(), None, bravo.pk)
+        assert outcome.action.summary == "Вернули в игру: Браво"
+        assert actions._timer_snapshot(BlindTimer.objects.get(game=game)) == paused
+
+    def test_bust_after_a_restore_pauses_again(self, three, frozen):
+        game, (alpha, bravo, _) = three
+        self.bust(game, alpha)
+        self.bust(game, bravo)
+        actions.restore(game.pk, key(), None, bravo.pk)
+        run(game)
+        frozen.advance(minutes=1)
+        action = self.bust(game, bravo).action
+        assert state(game).paused
+        assert "timer" in action.after
+
+
 class TestEngine:
     def test_same_key_applies_once(self, timed):
         same = key()

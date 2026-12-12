@@ -32,7 +32,14 @@ from live import manifest as app_manifest
 from live.access import is_organizer, organizer_required
 from live.actions import GameGone, Outcome, RuleError
 from live.forms import ExitForm, NewPlayerForm, StartForm, parse_int
-from live.models import BlindTimer, EventKind, LiveAction, ThemeCover, ThemeSound
+from live.models import (
+    BlindTimer,
+    EventKind,
+    LiveAction,
+    ThemeCover,
+    ThemeProgressIcon,
+    ThemeSound,
+)
 
 SEAT_CANDIDATES = 30
 # Quick-add buttons on the lineup before anything is searched.
@@ -182,10 +189,11 @@ def board_context(game: Game, query: str = "") -> dict:
     totals = stats.live_totals(game)
     # The lineup and the collection show no timer: it waits for "Пуск" after the start.
     timer = None if pre_game else game_timer(game)
+    cash = game.season.kind == SeasonKind.CASH
     context = {
         "game": game,
         "season": game.season,
-        "cash": game.season.kind == SeasonKind.CASH,
+        "cash": cash,
         "entry": actions.entry_amount(game.season),
         "timer": timer,
         "clock": timer_clock(timer, now),
@@ -207,6 +215,9 @@ def board_context(game: Game, query: str = "") -> dict:
         "poll_seconds": settings.LIVE_POLL_SECONDS,
         # The cash rate for one step: "шаг 50 = 5 000 фишек".
         "step_chips": game.season.cash_step * game.season.chips_per_lei,
+        # The theme the display plays (one query, tournaments only): polled with the board, so
+        # a theme switched on in the admin shows up here.
+        "theme_line": None if cash else themes.effective_theme_label(),
     }
     if pre_game:
         context |= pre_game_context(game, results, totals, query)
@@ -228,19 +239,34 @@ def refresh(
     outcome: Outcome | None = None,
     message: str | None = None,
     warning: bool = True,
+    level: int | None = None,
+    focus_new_row: bool = False,
 ):
     """The answer to a mutating htmx request: the targeted fragment plus a toast (the action
-    with "отменить", or a plain message; a warning is a refused action)."""
+    with "отменить", or a plain message; a warning is a refused action).
+
+    A structure editor row (``level``, its position) gets only itself and the toast, both out of
+    band: the request swaps nothing, so the field the organizer is typing in is never replaced
+    (``assets/js/live.js`` also skips the row while focus is back in it). ``focus_new_row`` marks
+    the last row of the editor, for live.js to focus after "+ Уровень" / "+ Перерыв"."""
     game = Game.objects.select_related("season").filter(pk=game_pk).first()
     if game is None:
         return _hx_redirect(reverse("live:index"))
     if not game.is_live:
         return _hx_redirect(reverse("game_detail", args=[game.pk]))
-    if request.headers.get("HX-Target") == "player-list":
+    if level is not None:
+        context = blinds_context(request, game)
+        rows = context.get("rows", [])
+        context["level"] = next((row for row in rows if row.row.position == level), None)
+        context["row_refused"] = message  # only a refused save has a message
+        fragment = "live/_level_saved.html"
+    elif request.headers.get("HX-Target") == "player-list":
         context = seating_context(game, request.POST.get("q", ""))
         fragment = "live/_seating_list.html"
     elif request.headers.get("HX-Target") == "blinds":
         context = blinds_context(request, game)
+        if focus_new_row and context.get("rows"):
+            context["focus_position"] = context["rows"][-1].row.position
         fragment = "live/_blinds.html"
     else:
         context = board_context(game, request.POST.get("q", ""))
@@ -335,18 +361,24 @@ def _numbers(post, *names: str, minimum: int = 0) -> list[int]:
     return values
 
 
+def _blinds(post) -> dict:
+    """Small and big blind from the structure editor. An empty big blind is twice the small one
+    (the editor fills it in while the small one is typed). A posted ante is ignored: the editor
+    has none (the club plays without), so an edit keeps the level's ante and a new level gets 0."""
+    (small,) = _numbers(post, "small")
+    (big,) = _numbers(post, "big") if post.get("big", "").strip() else (small * 2,)
+    return {"small": small, "big": big}
+
+
 def _edit_level(pk, key, user, post):
     (position, minutes) = _numbers(post, "position", "minutes", minimum=1)
-    blinds = {}
-    if "small" in post:
-        small, big, ante = _numbers(post, "small", "big", "ante")
-        blinds = {"small": small, "big": big, "ante": ante}
+    blinds = _blinds(post) if "small" in post else {}  # no ante: the level keeps its own
     return actions.edit_level(pk, key, user, position, minutes=minutes, **blinds)
 
 
 def _add_level(pk, key, user, post):
-    small, big, ante, minutes = _numbers(post, "small", "big", "ante", "minutes")
-    return actions.add_level(pk, key, user, small=small, big=big, ante=ante, minutes=minutes)
+    (minutes,) = _numbers(post, "minutes")
+    return actions.add_level(pk, key, user, minutes=minutes, ante=0, **_blinds(post))
 
 
 def _add_break(pk, key, user, post):
@@ -424,19 +456,24 @@ def act(request, pk: int, name: str):
     key = _key(request)
     if operation is None or key is None:
         return HttpResponseBadRequest("Неизвестное действие.")
+    # A structure editor row answers with itself only (0: no such row, the toast alone).
+    level = None
+    if name == "level-edit":
+        level = parse_int(request.POST.get("position"), minimum=1) or 0
     try:
         outcome = operation(pk, key, request.user, request.POST)
     except RuleError as error:
         if name in ("close", "cancel"):
             # Their own pages already say why; the board shows the current state.
             return _hx_redirect(reverse("live:board", args=[pk]))
-        return refresh(request, pk, message=str(error))
+        return refresh(request, pk, message=str(error), level=level)
     except GameGone:
         return gone(request, pk)
     if name == "cancel":
         url = reverse("live:index")
         return _hx_redirect(url) if _is_htmx(request) else redirect(url)
-    return refresh(request, pk, outcome=outcome)
+    added = name in ("level-add", "break-add") and not outcome.replayed
+    return refresh(request, pk, outcome=outcome, level=level, focus_new_row=added)
 
 
 @organizer_required
@@ -511,6 +548,8 @@ def blinds(request, pk: int):
     context = blinds_context(request, game)
     if _is_htmx(request) and request.headers.get("HX-Target") == "blinds":
         return render(request, "live/_blinds.html", context)
+    # The theme line sits outside the polled editor: the full page only (one query).
+    context["theme_line"] = themes.effective_theme_label()
     return render(request, "live/blinds.html", context)
 
 
@@ -545,7 +584,7 @@ def display_state(
         state |= {
             "cursor": cursor,
             "events": [event.as_json() for event in events],
-            "theme": themes.theme_payload(themes.active_theme()),
+            "theme": themes.theme_payload(themes.effective_theme()),
         }
     return state
 
@@ -691,6 +730,12 @@ def tablo_sound(request, digest: str):
 def tablo_cover(request, digest: str):
     """A theme's break screen image by its hash, for the display and the admin."""
     return _by_hash(request, ThemeCover, digest)
+
+
+@require_GET
+def tablo_progress_icon(request, digest: str):
+    """A theme's progress icon (Значок прогресса) by its hash, for the display and the admin."""
+    return _by_hash(request, ThemeProgressIcon, digest)
 
 
 # The theme preview ("Проверить" on a theme in the admin): the display with an invented board and
