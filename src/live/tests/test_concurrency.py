@@ -9,10 +9,10 @@ import threading
 import pytest
 from django.db import connection
 
-from club.models import Result, SeasonKind
+from club.models import Game, Result, SeasonKind
 from live import actions
-from live.models import LiveAction
-from live.tests.conftest import key, live_game, seat
+from live.models import ActionKind, LiveAction
+from live.tests.conftest import finished_tour, key, live_game, seat
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -109,3 +109,18 @@ def test_cash_top_ups_from_two_phones():
     assert run_together(*calls) == []
 
     assert sorted(Result.objects.filter(game=game).values_list("buyin", flat=True)) == [200, 200]
+
+
+def test_cash_after_the_tournament_from_three_phones_is_one_game():
+    tour = finished_tour("Чарли", "Альфа", "Браво")
+    started = []
+    calls = [lambda: started.append(actions.start_cash_after(tour.pk, key(), None).pk)] * 3
+
+    assert run_together(*calls) == []
+
+    game = Game.objects.get(season__kind=SeasonKind.CASH)
+    assert started == [game.pk] * 3
+    seated = game.results.order_by("pk").values_list("player__name", flat=True)
+    assert list(seated) == ["Чарли", "Альфа", "Браво"]
+    kinds = list(game.live_actions.order_by("pk").values_list("kind", flat=True))
+    assert kinds == [ActionKind.START] + [ActionKind.SEAT] * 3

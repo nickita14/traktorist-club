@@ -13,6 +13,7 @@ from club import achievements, charts, stats, year_report
 from club.models import Game, Player, Season, SeasonKind
 from club.seasons import with_finished_games
 from club.sorting import BADGES, CASH_STANDINGS, PLAYERS, TOUR_STANDINGS, parse_sort
+from live import actions
 from live.access import is_organizer, signed_in
 
 RECENT_GAMES = 8
@@ -85,6 +86,22 @@ def season_games(request, year: int, kind: str):
     )
 
 
+def _cash_start(request, game: Game) -> dict | None:
+    """The organizer's "Начать кэш" on a live tournament's finished sheet: ``game`` is the cash
+    game already in progress (the button opens it) or None (it starts one). None for everyone
+    else, at no query; once the tournament has been over for too long (actions.CASH_START_WINDOW);
+    and once that evening's cash game is finished: the link box leads to it."""
+    if not actions.is_played_tour(game):
+        return None
+    if not (signed_in(request) and is_organizer(request.user)):
+        return None
+    try:
+        cash = actions.cash_game_for(game)
+    except actions.RuleError:
+        return None  # finished too long ago to start one
+    return {"game": cash} if cash is None or cash.is_live else None
+
+
 def game_detail(request, pk: int):
     # A game still being played has no public sheet until its results are saved.
     game = get_object_or_404(
@@ -103,6 +120,7 @@ def game_detail(request, pk: int):
             "season": game.season,
             "position": stats.game_position(game),
             "same_evening": stats.same_evening(game),
+            "cash_start": _cash_start(request, game),
             "results": results,
             # Chip and pot columns only when someone's final stack was written down.
             "show_chips": any(result.chips_out is not None for result in results),

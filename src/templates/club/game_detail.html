@@ -1,5 +1,5 @@
 {% extends "club/document.html" %}
-{% load ledger %}
+{% load ledger live %}
 
 {% block title %}{% if season.kind == "cash" %}Вечер{% else %}Игра{% endif %} № {{ position.number }} · {% if season.kind == "cash" %}Кэш{% else %}Турниры{% endif %} {{ season.year }}{% endblock %}
 
@@ -40,6 +40,19 @@
       <span class="link-box-label">В этот вечер также</span>
       <span class="link-box-target">{% if same_evening.season.kind == "cash" %}Кэш-вечер{% else %}Турнир{% endif %} №&nbsp;{{ same_evening.number }} →</span>
     </a>
+  {% endif %}
+  {# Organizers only (None for everyone else): these links contain the admin URL. #}
+  {% if cash_start %}
+    {% if cash_start.game %}
+      <p class="mt-4"><a class="btn btn-primary" href="{% url 'live:board' cash_start.game.pk %}">Открыть кэш</a></p>
+    {% else %}
+      <form class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2" method="post" action="{% url 'live:start_cash' game.pk %}">
+        {% csrf_token %}
+        <input type="hidden" name="key" value="{% new_key %}">
+        <button type="submit" class="btn btn-primary">Начать кэш</button>
+        <p class="text-sm text-muted italic">В составе все участники турнира: <span class="whitespace-nowrap"><span class="font-num num-run not-italic">{{ game.players_count|money }}</span> {{ game.players_count|plural:"игрок,игрока,игроков" }}</span>. Вход собирают заново.</p>
+      </form>
+    {% endif %}
   {% endif %}
 {% endblock %}
 

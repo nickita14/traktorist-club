@@ -369,6 +369,50 @@ def start(request):
 
 
 @organizer_required
+@require_http_methods(["GET", "POST"])
+def start_cash(request, pk: int):
+    """ "Начать кэш" on a finished tournament's sheet: a cash game on its date with its players,
+    or the cash game there already is. The start form's rules apply: the season comes from the
+    date, and a date in another year than today's (past midnight on 1 January) asks first."""
+    tour = _game(pk)
+    if request.method == "GET":
+        return gone(request, pk)  # back from the login page, or a reload
+    try:
+        existing = actions.cash_game_for(tour)
+    except RuleError as error:
+        # Before the question about the year: a refused start is never asked about.
+        return render(request, "live/start_cash.html", {"game": tour, "error": str(error)})
+    if existing is not None:
+        return _to_game(existing)
+    form = StartForm(
+        {
+            "key": request.POST.get("key"),
+            "kind": SeasonKind.CASH,
+            "date": tour.date,
+            "location": tour.location,
+            "confirm": request.POST.get("confirm"),
+        }
+    )
+    if not form.is_valid():
+        return HttpResponseBadRequest("Неизвестное действие.")
+    context = {"game": tour, "key": form.cleaned_data["key"]}
+    confirmation = form.confirmation(timezone.localdate())
+    if confirmation is not None:
+        context["confirm"], context["question"] = confirmation
+        return render(request, "live/start_cash.html", context)
+    try:
+        return _to_game(actions.start_cash_after(pk, form.cleaned_data["key"], request.user))
+    except RuleError as error:
+        return render(request, "live/start_cash.html", context | {"error": str(error)})
+    except GameGone:
+        return gone(request, pk)
+
+
+def _to_game(game: Game) -> HttpResponse:
+    return redirect("live:board", game.pk) if game.is_live else redirect(game)
+
+
+@organizer_required
 @require_GET
 def board(request, pk: int):
     game = _game(pk)
