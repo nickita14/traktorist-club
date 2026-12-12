@@ -1370,9 +1370,22 @@
     font-weight: 400;
   }
 
-  /* The entry toggle on the collection: ПРИНЯТЬ (accent outline) / СДАЛ (filled ink). */
-  .btn-toggle {
+  /* The entry on the collection: the button ПРИНЯТЬ and, once paid, the mark СДАЛ in a box of the
+     same size, so the row never moves and a second tap lands on nothing. */
+  .btn-toggle,
+  .entry-mark {
     width: 6.5rem;
+  }
+
+  .entry-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 2.75rem;
+  }
+
+  .entry-mark .stamp {
+    font-size: var(--text-sm);
   }
 
   /* A confirmed bust near the money: the one filled accent button. */

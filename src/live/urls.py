@@ -16,6 +16,7 @@ urlpatterns = [
     path("<int:pk>/players/new/", views.seat_new, name="seat_new"),
     path("<int:pk>/players/<int:player_pk>/late/", views.late_sheet, name="late"),
     path("<int:pk>/begin/", views.begin_sheet, name="begin"),
+    path("<int:pk>/unpay/<int:result_pk>/", views.unpay_sheet, name="unpay"),
     path("<int:pk>/player/<int:result_pk>/", views.player_sheet, name="player"),
     path("<int:pk>/bust/<int:result_pk>/", views.bust_sheet, name="bust"),
     path("<int:pk>/exit/<int:result_pk>/", views.exit_sheet, name="exit"),

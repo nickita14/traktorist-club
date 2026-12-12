@@ -174,6 +174,21 @@ def pre_game_context(game: Game, results: list[Result], totals, query: str) -> d
     return context
 
 
+def collect_row_context(game: Game, result_pk: int) -> dict:
+    """What one entry mark changes on the collection screen: the tapped row (None: no such
+    player in this game), the totals and the bar. Two queries, however many players sit."""
+    totals = stats.live_totals(game)
+    entry = actions.entry_amount(game.season)
+    return {
+        "game": game,
+        "season": game.season,
+        "result": game.results.select_related("player").filter(pk=result_pk).first(),
+        "entry": entry,
+        "collection": Collection(entry, totals.players, totals.unpaid),
+        "play_stage": actions.play_stage(game.season),
+    }
+
+
 def board_context(game: Game, query: str = "") -> dict:
     results = list(
         stats.annotate_result_net(game.results.select_related("player")).order_by(
@@ -241,6 +256,8 @@ def refresh(
     warning: bool = True,
     level: int | None = None,
     focus_new_row: bool = False,
+    collect_row: int | None = None,
+    close_sheet: bool = False,
 ):
     """The answer to a mutating htmx request: the targeted fragment plus a toast (the action
     with "отменить", or a plain message; a warning is a refused action).
@@ -248,18 +265,33 @@ def refresh(
     A structure editor row (``level``, its position) gets only itself and the toast, both out of
     band: the request swaps nothing, so the field the organizer is typing in is never replaced
     (``assets/js/live.js`` also skips the row while focus is back in it). ``focus_new_row`` marks
-    the last row of the editor, for live.js to focus after "+ Уровень" / "+ Перерыв"."""
+    the last row of the editor, for live.js to focus after "+ Уровень" / "+ Перерыв".
+
+    An entry mark on the collection screen (``collect_row``, the result's pk) gets its row, the
+    totals, the bar and the toast, all out of band: the organizer goes down the list tapping
+    fast, and replacing the whole board would take the next button from under the finger. Only
+    while the game is still collecting and the player is in it: once another phone moved on, or
+    took the player off, the screen itself is stale and the full board comes back.
+    ``close_sheet`` also empties the sheet the mark was sent from (a full board always does)."""
     game = Game.objects.select_related("season").filter(pk=game_pk).first()
     if game is None:
         return _hx_redirect(reverse("live:index"))
     if not game.is_live:
         return _hx_redirect(reverse("game_detail", args=[game.pk]))
+    reswap = None  # the swap the form asked for
+    row_context = None
+    if collect_row is not None and game.live_stage == LiveStage.COLLECT:
+        row_context = collect_row_context(game, collect_row)
     if level is not None:
         context = blinds_context(request, game)
         rows = context.get("rows", [])
         context["level"] = next((row for row in rows if row.row.position == level), None)
         context["row_refused"] = message  # only a refused save has a message
         fragment = "live/_level_saved.html"
+    elif row_context is not None and row_context["result"] is not None:
+        context = row_context | {"row_oob": True, "close_sheet": close_sheet}
+        fragment = "live/_collect_saved.html"
+        reswap = "none"
     elif request.headers.get("HX-Target") == "player-list":
         context = seating_context(game, request.POST.get("q", ""))
         fragment = "live/_seating_list.html"
@@ -272,7 +304,10 @@ def refresh(
         context = board_context(game, request.POST.get("q", ""))
         fragment = "live/_board.html"
     context |= _toast(outcome, message, warning) | {"oob": True}
-    return render(request, fragment, context)
+    response = render(request, fragment, context)
+    if reswap is not None:
+        response["HX-Reswap"] = reswap
+    return response
 
 
 def gone(request, game_pk: int):
@@ -451,7 +486,8 @@ ACTIONS = {
 @organizer_required
 @require_POST
 def act(request, pk: int, name: str):
-    """One button on the board. The form carries ``key`` and, for a row, ``result``."""
+    """One button on the board. The form carries ``key`` and, for a row, ``result``; an entry
+    mark on the collection screen also ``row=1``, to get its own row back and not the board."""
     operation = ACTIONS.get(name)
     key = _key(request)
     if operation is None or key is None:
@@ -460,20 +496,25 @@ def act(request, pk: int, name: str):
     level = None
     if name == "level-edit":
         level = parse_int(request.POST.get("position"), minimum=1) or 0
+    # The same for an entry mark: a refused or repeated one too shows what is recorded now.
+    mark = {}
+    if name in ("paid-on", "paid-off") and request.POST.get("row") == "1":
+        row = parse_int(request.POST.get("result"), minimum=1) or 0
+        mark = {"collect_row": row, "close_sheet": name == "paid-off"}
     try:
         outcome = operation(pk, key, request.user, request.POST)
     except RuleError as error:
         if name in ("close", "cancel"):
             # Their own pages already say why; the board shows the current state.
             return _hx_redirect(reverse("live:board", args=[pk]))
-        return refresh(request, pk, message=str(error), level=level)
+        return refresh(request, pk, message=str(error), level=level, **mark)
     except GameGone:
         return gone(request, pk)
     if name == "cancel":
         url = reverse("live:index")
         return _hx_redirect(url) if _is_htmx(request) else redirect(url)
     added = name in ("level-add", "break-add") and not outcome.replayed
-    return refresh(request, pk, outcome=outcome, level=level, focus_new_row=added)
+    return refresh(request, pk, outcome=outcome, level=level, focus_new_row=added, **mark)
 
 
 @organizer_required
@@ -1142,6 +1183,20 @@ def begin_sheet(request, pk: int):
             "entry": actions.entry_amount(game.season),
             "play_stage": actions.play_stage(game.season),
         },
+    )
+
+
+@organizer_required
+@require_GET
+def unpay_sheet(request, pk: int, result_pk: int):
+    """A paid player's name on the collection screen: clear the mark, confirmed first. Taking
+    the money is one tap, so undoing it must not be the same tap again."""
+    game = _sheet_game(pk)
+    result = get_object_or_404(Result.objects.select_related("player"), pk=result_pk, game=game)
+    return render(
+        request,
+        "live/_unpay_sheet.html",
+        {"game": game, "result": result, "entry": actions.entry_amount(game.season)},
     )
 
 

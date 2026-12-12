@@ -121,17 +121,19 @@ def test_public_and_live_pages(organizer_client, client, club, award_rules):
 
     # Lineup: seated players and the search.
     lineup = lineup_game(SeasonKind.TOUR)
-    seat(lineup, "Альфа-1", "Браво-1")
+    first, _ = seat(lineup, "Альфа-1", "Браво-1")
     make_player("Чарли-1")
     pages.get(live("board", lineup.pk))
     pages.get(live("board", lineup.pk), {"q": "чарли"})
     pages.get(live("seat_new", lineup.pk), {"q": "Новенький"})
     pages.get(live("cancel", lineup.pk))
 
-    # Collection: unpaid entries, the begin sheet and a player's sheet.
+    # Collection: unpaid entries, the begin sheet, a paid tap's answer and the sheet clearing it.
     Game.objects.filter(pk=lineup.pk).update(live_stage=Game.Stage.COLLECT)
     pages.get(live("board", lineup.pk))
     pages.get(live("begin", lineup.pk))
+    pages.post(live("act", lineup.pk, "paid-on"), {"result": first.pk, "row": "1"})
+    pages.get(live("unpay", lineup.pk, first.pk))
 
     # A tournament in play with a blind timer, a paid player and an unpaid late entry.
     tour = make_game(

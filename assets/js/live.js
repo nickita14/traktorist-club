@@ -4,9 +4,16 @@
  * - A failed request (no network, timeout, server error) shows a red banner with a retry. The
  *   retry sends the same request again, with the same idempotency key, so an action that did
  *   reach the server is not recorded twice.
+ * - Entry marks ("Принять", "Снять отметку") go through a queue, one request at a time in the
+ *   order of the taps, so the organizer can go down the list without waiting. A tap without an
+ *   answer, or that met a server error, is kept, its button disabled, until "Повторить" sends it
+ *   again with its own key; one the server refused is dropped, with a toast. Until then
+ *   every other action on that player is stopped with a hint: sent first, it would be overridden
+ *   by the older tap.
  * - The periodic refresh (board, structure editor) is skipped while the banner is up or a sheet
  *   is open; it is skipped, and its answer dropped, only when it would replace the field in use
- *   or a structure editor row being saved. Nothing else holds it back.
+ *   or a structure editor row being saved. While only entry marks wait for "Повторить" it goes
+ *   on; an answer that an entry mark has overtaken is dropped. Nothing else holds it back.
  * - The structure editor saves a row when focus leaves it (or the page is hidden), never while
  *   its fields are typed in; Enter ("Далее") goes to the next field, then the next row; the big
  *   blind follows the small one (twice it) until it is typed by hand; a row just added gets the
@@ -32,50 +39,315 @@
   const banner = () => document.getElementById("conn-error");
   const sheet = () => document.getElementById("sheet");
 
+  const isPoll = (elt) => elt?.hasAttribute("data-poll") === true;
+
+  function showBanner(text) {
+    const line = banner().querySelector("[data-conn-text]");
+    if (line.textContent !== text) {
+      line.textContent = text; // an alert: the same text again would be read out again
+    }
+    banner().hidden = false;
+  }
+
   function showError(detail, text) {
     const config = detail.requestConfig;
+    if (isTap(config) || (isPoll(config?.elt) && keptTaps().length > 0)) {
+      return; // the queue reports its own taps; a failed poll never takes the retry from them
+    }
     failed = config
       ? {
           verb: config.verb,
           path: config.path,
           source: config.elt,
           target: config.target,
+          swap: detail.etc?.swapOverride ?? config.elt.getAttribute("hx-swap") ?? undefined,
           values: Object.fromEntries(config.formData || []),
         }
       : null;
-    banner().querySelector("[data-conn-text]").textContent = text;
-    banner().hidden = false;
+    showBanner(text);
   }
 
   const NO_ANSWER =
     "Нет связи с сервером. Нажмите «Повторить»: дважды действие не запишется.";
+
+  function statusText(status) {
+    return status === 403
+      ? "Нет прав на это действие. Войдите как организатор."
+      : `Ошибка сервера (${status}). Действие не записано.`;
+  }
+
   document.addEventListener("htmx:sendError", (event) => showError(event.detail, NO_ANSWER));
   document.addEventListener("htmx:timeout", (event) => showError(event.detail, NO_ANSWER));
   document.addEventListener("htmx:responseError", (event) => {
-    const status = event.detail.xhr.status;
-    const text =
-      status === 403
-        ? "Нет прав на это действие. Войдите как организатор."
-        : `Ошибка сервера (${status}). Действие не записано.`;
-    showError(event.detail, text);
+    showError(event.detail, statusText(event.detail.xhr.status));
   });
 
   document.addEventListener("htmx:afterRequest", (event) => {
-    if (event.detail.successful) {
-      banner().hidden = true;
+    if (!isTap(event.detail.requestConfig) && event.detail.successful) {
       failed = null;
+      refreshBanner();
     }
   });
 
-  function retry() {
+  // Entry marks: a tap on a form[data-paid-tap] becomes an entry in this queue, which does not
+  // depend on the page: the board may be swapped while the tap waits, so the request is sent from
+  // the body, and the buttons of queued taps are disabled again after every swap.
+  //
+  // - One request at a time, in order. The server locks the game row anyway, and the answers
+  //   (the row and the totals) then arrive in the order they were recorded.
+  // - Recorded, or refused with a toast (2xx): the tap leaves the queue. No answer: it and all
+  //   after it are kept, nothing more is sent. A server error (5xx): only that tap is kept, so one
+  //   that always fails never blocks the others. "Повторить" sends the kept ones again.
+  // - Refused outright (4xx): sending it again would never help, so it leaves the queue too, and
+  //   the board is fetched again. Refusals are told once the queue is through: the answer to the
+  //   next tap would replace the toast at once.
+  const TAP_FORM = "form[data-paid-tap]";
+  let taps = []; // { path, target, swap, values, player, kept, status }: no status, no answer
+  let sending = null; // the tap in flight: { key, status, leaving, crashed }
+  let sentTaps = 0; // how many went out so far: a poll older than the last one is stale
+  let pumping = null; // the running drain(), so that there is never a second one
+
+  const keptTaps = () => taps.filter((tap) => tap.kept);
+
+  function isTap(config) {
+    return (
+      sending !== null &&
+      config?.elt === document.body &&
+      config.formData.get("key") === sending.key
+    );
+  }
+
+  // Up while taps are kept, whatever else succeeds; down when nothing waits for a retry.
+  function refreshBanner() {
+    const kept = keptTaps();
+    if (kept.length > 0) {
+      showBanner(kept.some((tap) => !tap.status) ? NO_ANSWER : statusText(kept[0].status));
+    } else if (!failed) {
+      banner().hidden = true;
+    }
+  }
+
+  // A button is disabled exactly while its tap is queued, on whatever copy of the board.
+  function syncTapButtons() {
+    for (const form of document.querySelectorAll(TAP_FORM)) {
+      const path = form.getAttribute("hx-post");
+      const result = form.elements.result.value;
+      form.querySelector("button").disabled = taps.some(
+        (tap) => tap.path === path && tap.values.result === result,
+      );
+    }
+  }
+
+  // The player a form acts on (a result's pk): its "result" field, or data-result on a form that
+  // has none (the undo in a toast, the cash exit).
+  const resultOf = (form) => form.dataset.result ?? form.elements?.result?.value;
+
+  // The queued tap on the same player, if any.
+  function tapBefore(form) {
+    const result = resultOf(form);
+    return result ? taps.find((tap) => tap.values.result === result) : undefined;
+  }
+
+  document.addEventListener("htmx:confirm", (event) => {
+    const { elt: form, path, verb } = event.detail;
+    if (verb === "get" || !form.matches("form")) {
+      return;
+    }
+    const isMark = form.matches(TAP_FORM);
+    const before = tapBefore(form);
+    if (before && !(isMark && before.path === path)) {
+      event.preventDefault(); // never sent: the older tap would come after it
+      if (sheet().contains(form)) {
+        closeSheet(); // its backdrop covers the board, and the sheet holds back the polls
+      }
+      toast(
+        before.kept
+          ? "Отметка этого игрока ещё не отправлена. Сначала нажмите «Повторить»."
+          : "Отметка этого игрока ещё отправляется. Подождите немного.",
+        true,
+      );
+      return;
+    }
+    if (!isMark) {
+      return;
+    }
+    event.preventDefault(); // the queue sends it, not htmx
+    const values = Object.fromEntries(new FormData(form));
+    if (!before) {
+      taps.push({
+        path,
+        target: form.getAttribute("hx-target"),
+        swap: form.getAttribute("hx-swap"),
+        values,
+        player: form.dataset.player,
+        kept: false,
+      });
+    }
+    syncTapButtons();
+    pump();
+  });
+
+  document.addEventListener("htmx:afterRequest", (event) => {
+    const { requestConfig, xhr } = event.detail;
+    if (isTap(requestConfig)) {
+      sending.status = xhr.status; // 0: no answer
+      sending.leaving = xhr.getResponseHeader("HX-Redirect") !== null;
+    }
+  });
+
+  // htmx failed while handling an answer: its promise never settles then.
+  document.addEventListener("htmx:onLoadError", (event) => {
+    if (isTap(event.detail.requestConfig)) {
+      sending.status = event.detail.xhr.status;
+      sending.crashed();
+    }
+  });
+
+  // Send one tap and wait for its outcome. Whatever happens, nothing is in flight afterwards.
+  async function send(tap) {
+    const current = { key: tap.values.key, status: 0, leaving: false };
+    const crashed = new Promise((resolve) => {
+      current.crashed = resolve;
+    });
+    sending = current;
+    sentTaps += 1;
+    const { path, target, swap, values } = tap;
+    try {
+      const answered = htmx.ajax("POST", path, { source: document.body, target, swap, values });
+      await Promise.race([answered, crashed]);
+    } catch {
+      // No answer, or never sent: the status says which taps to keep.
+    } finally {
+      sending = null;
+    }
+    return current;
+  }
+
+  const REFUSED = {
+    403: "нет доступа. Обновите страницу или войдите заново.",
+    404: "этой игры больше нет.",
+  };
+
+  function refusalText({ player, status }) {
+    const reason = REFUSED[status] ?? `сервер отклонил запрос (${status}).`;
+    return `Отметка ${player} не принята: ${reason}`;
+  }
+
+  // Bring the board the server has now. It is the board's own poll, so it gives way to the same
+  // things (an open sheet, a field in use, a newer tap). True when the new board is in.
+  async function refreshBoard() {
+    const board = document.getElementById("board");
+    if (!board) {
+      return false;
+    }
+    try {
+      await htmx.ajax("GET", board.getAttribute("hx-get"), {
+        source: board,
+        target: board,
+        swap: "outerHTML",
+      });
+    } catch {
+      // No answer, or an error: the banner says so, as for any poll.
+    }
+    return !board.isConnected;
+  }
+
+  // What the server refused while the queue ran: texts (its own toasts) and taps (4xx).
+  async function reportRefusals(texts, refused) {
+    if (refused.length > 0) {
+      const open = sheet().querySelector(TAP_FORM);
+      if (open && refused.some((tap) => tap.values.result === resultOf(open))) {
+        closeSheet(); // the refused tap came from it, and it would hold the board back
+      }
+      toast([...texts, ...refused.map(refusalText)].join(" "), true); // at once, whatever comes
+      if (await refreshBoard()) {
+        toast([...texts, ...refused.map(refusalText), "Доска обновлена."].join(" "), true);
+      }
+    } else if (texts.length > 0 && !document.querySelector("#toast .toast-warn")) {
+      toast(texts.join(" "), true);
+    }
+  }
+
+  async function drain() {
+    const texts = [];
+    const refused = [];
+    let tap = taps.find((each) => !each.kept);
+    while (tap) {
+      const { status, leaving } = await send(tap);
+      tap.status = status;
+      if (leaving) {
+        taps = []; // the game is over, or the session is: the page is being left
+      } else if (status >= 200 && status < 300) {
+        taps = taps.filter((each) => each !== tap);
+        const refusal = document.querySelector("#toast .toast-warn .toast-text");
+        if (refusal) {
+          texts.push(refusal.textContent); // every answer brings its own toast: this is its
+        }
+      } else if (status >= 400 && status < 500) {
+        taps = taps.filter((each) => each !== tap);
+        refused.push(tap);
+      } else if (status === 0) {
+        for (const each of taps) {
+          each.kept = true;
+        }
+      } else {
+        tap.kept = true;
+      }
+      if (isPoll(failed?.source)) {
+        failed = null; // the connection is back, or the kept taps are what to retry
+      }
+      syncTapButtons();
+      tap = taps.find((each) => !each.kept);
+    }
+    refreshBanner();
+    return [texts, refused];
+  }
+
+  function pump() {
+    pumping ??= drain().then(([texts, refused]) => {
+      pumping = null; // first: a tap during the refresh starts the queue again
+      reportRefusals(texts, refused);
+    });
+    return pumping;
+  }
+
+  // The kept taps first, in order, then the other failed request if there is one.
+  async function retry() {
     banner().hidden = true;
-    if (!failed || !failed.source.isConnected) {
+    const other = failed;
+    const sourceGone = !other?.source.isConnected;
+    if (taps.length > 0) {
+      for (const tap of taps) {
+        tap.kept = false;
+      }
+      await pump();
+      const offline = taps.some((tap) => !tap.status);
+      // Nothing else to send, or not now (the banner is up again); a reload (below) would lose
+      // the taps still kept. An action on a player whose own tap is still kept waits for it.
+      if (
+        !other ||
+        failed !== other ||
+        offline ||
+        (sourceGone && taps.length > 0) ||
+        tapBefore(other.source)
+      ) {
+        return;
+      }
+    }
+    if (sourceGone) {
       window.location.reload();
       return;
     }
-    const { verb, path, source, target, values } = failed;
+    const { verb, path, source, target, swap, values } = other;
     failed = null;
-    htmx.ajax(verb, path, { source, target, values });
+    // The answers to the taps may have replaced the button of the other request (the bar): then
+    // the banner, which is never swapped, sends it.
+    htmx.ajax(verb, path, {
+      source: source.isConnected ? source : banner(),
+      target: target.isConnected ? target : `#${target.id}`,
+      swap,
+      values,
+    }).catch(() => {}); // failed again: the events above have put the banner back
   }
 
   const LEVEL_FORM = "form[data-level-form]";
@@ -98,19 +370,32 @@
 
   document.addEventListener("htmx:beforeRequest", (event) => {
     const { elt, target } = event.detail;
-    if (!elt.hasAttribute("data-poll")) {
+    if (!isPoll(elt)) {
       return;
     }
-    if (!banner().hidden || sheet().childElementCount > 0 || pollWouldReplaceWork(target ?? elt)) {
+    // Kept entry marks alone do not hold the board back: they live in the queue, not on it.
+    const errorUp = !banner().hidden && (failed !== null || keptTaps().length === 0);
+    if (
+      errorUp ||
+      sending !== null ||
+      sheet().childElementCount > 0 ||
+      pollWouldReplaceWork(target ?? elt)
+    ) {
       event.preventDefault();
+      return;
     }
+    event.detail.requestConfig.sentTaps = sentTaps;
   });
 
-  // The poll answered after the organizer started typing there: keep the page as it is, the next
-  // poll brings the news. (detail.elt is the target here; the poll is the element that sent it.)
+  // The poll answered after the organizer started typing there, or after an entry mark went out
+  // (it may show the row as it was before): keep the page as it is, the next poll brings the
+  // news. (detail.elt is the target here; the poll is the element that sent it.)
   document.addEventListener("htmx:beforeSwap", (event) => {
-    const source = event.detail.requestConfig?.elt;
-    if (source?.hasAttribute("data-poll") && pollWouldReplaceWork(event.detail.target)) {
+    const config = event.detail.requestConfig;
+    if (!isPoll(config?.elt)) {
+      return;
+    }
+    if (config.sentTaps !== sentTaps || pollWouldReplaceWork(event.detail.target)) {
       event.detail.shouldSwap = false;
     }
   });
@@ -273,6 +558,10 @@
     field.focus({ preventScroll: true });
     field.scrollIntoView({ block: "nearest" });
   });
+
+  // A swapped-in board or sheet, and a page the browser restored with its old button states.
+  document.addEventListener("htmx:afterSwap", syncTapButtons);
+  window.addEventListener("pageshow", syncTapButtons);
 
   function closeSheet() {
     sheet().replaceChildren();

@@ -1,0 +1,9 @@
+{# The collection's way back and on. row_oob: the out-of-band copy (live/_collect_saved.html). #}
+<nav id="collect-bar" class="bottom-bar" aria-label="Действия"{% if row_oob %} hx-swap-oob="true"{% endif %}>
+  {% include "live/_stage_button.html" with to="lineup" text="← Состав" css="btn" side=True %}
+  {% if collection.unpaid %}
+    <button type="button" class="btn btn-primary" hx-get="{% url 'live:begin' game.pk %}" hx-target="#sheet" hx-swap="innerHTML">Начать игру</button>
+  {% else %}
+    {% include "live/_stage_button.html" with to=play_stage text="Начать игру" %}
+  {% endif %}
+</nav>

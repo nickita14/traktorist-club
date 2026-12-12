@@ -1,0 +1,29 @@
+{% load ledger live %}
+{% comment %}One player on the entry collection. "Принять" is sent by the queue in
+assets/js/live.js (data-paid-tap) and answered with this row, the totals and the bar, out of band
+(live/_collect_saved.html; row=1 asks for that). Paid, a mark of the same size takes the button's
+place, so a second tap lands on nothing; the name opens the sheet that clears the mark.{% endcomment %}
+<li id="entry-{{ result.pk }}" class="live-row"{% if row_oob %} hx-swap-oob="true"{% endif %}>
+  <span class="min-w-0">
+    {% if result.entry_paid %}
+      <button type="button" class="live-name-button" hx-get="{% url 'live:unpay' game.pk result.pk %}" hx-target="#sheet" hx-swap="innerHTML" aria-haspopup="dialog">
+        <span><span class="live-name">{{ result.player.name }}</span>{% if result.player.nickname %} <span class="text-muted">{{ result.player.nickname }}</span>{% endif %}<span class="sr-only">. Вход сдан. Снять отметку</span></span>
+      </button>
+    {% else %}
+      <span class="live-name">{{ result.player.name }}</span>{% if result.player.nickname %} <span class="text-muted">{{ result.player.nickname }}</span>{% endif %}
+    {% endif %}
+  </span>
+  <span class="live-sum">{{ result.buyin|money }}</span>
+  <span class="live-actions">
+    {% if result.entry_paid %}
+      <span class="entry-mark"><span class="stamp stamp-ink">Сдал</span></span>
+    {% else %}
+      <form data-paid-tap data-player="{{ result.player.label }}" hx-post="{% url 'live:act' game.pk 'paid-on' %}" hx-target="#board" hx-swap="outerHTML" hx-disabled-elt="find button">
+        <input type="hidden" name="key" value="{% new_key %}">
+        <input type="hidden" name="result" value="{{ result.pk }}">
+        <input type="hidden" name="row" value="1">
+        <button type="submit" class="btn btn-toggle btn-accent" aria-label="Вход: {{ result.player.label }}">Принять</button>
+      </form>
+    {% endif %}
+  </span>
+</li>
