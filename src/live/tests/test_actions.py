@@ -16,7 +16,7 @@ from club.tests.factories import (
 from live import actions
 from live.actions import RuleError
 from live.models import LiveAction
-from live.tests.conftest import key, live_game
+from live.tests.conftest import key, live_game, seat
 
 pytestmark = pytest.mark.django_db
 
@@ -314,6 +314,34 @@ class TestCash:
         values = row(alpha)
         assert (values["chips_out"], values["payout"], values["out_order"]) == (11230, 110, 2)
         assert row(bravo)["chips_out"] == 0
+
+    @pytest.mark.parametrize(
+        ("rate", "paid", "chips"), [(100, 190, 19000), (20, 190, 3800), (100, 0, 0)]
+    )
+    def test_money_only_exit_stores_the_chips_at_the_season_rate(self, db, rate, paid, chips):
+        game = live_game(SeasonKind.CASH, chips_per_lei=rate)
+        (alpha,) = seat(game, "Альфа")
+        undo_restores_exactly(
+            alpha, lambda: actions.cash_exit(game.pk, key(), None, alpha.pk, None, paid)
+        )
+        actions.cash_exit(game.pk, key(), None, alpha.pk, None, paid)
+        values = row(alpha)
+        assert (values["chips_out"], values["payout"], values["out_order"]) == (chips, paid, 1)
+
+    def test_exit_with_chips_worth_less_than_the_money(self, cash):
+        game, (alpha, _) = cash  # rounded in the player's favor: both values stored as given
+        outcome = undo_restores_exactly(
+            alpha, lambda: actions.cash_exit(game.pk, key(), None, alpha.pk, 14750, 150)
+        )
+        assert (outcome.action.after["chips_out"], outcome.action.after["payout"]) == (14750, 150)
+
+    def test_return_then_money_only_exit_adds_up(self, cash):
+        game, (alpha, _) = cash
+        actions.cash_exit(game.pk, key(), None, alpha.pk, 2500, 20)  # 5 left on the table
+        actions.cash_return(game.pk, key(), None, alpha.pk)
+        actions.cash_exit(game.pk, key(), None, alpha.pk, None, 75)
+        values = row(alpha)
+        assert (values["chips_out"], values["payout"]) == (10000, 95)
 
     def test_no_top_up_after_leaving(self, cash):
         game, (alpha, _) = cash

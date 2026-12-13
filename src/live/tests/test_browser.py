@@ -121,30 +121,102 @@ def test_addon_toggle(phone):
     assert_clean(page)
 
 
-def test_cash_exit_sheet(phone):
+def open_exit(phone):
+    """A cash game's board with the exit sheet open on Альфа, the money field in focus."""
     game = live_game(SeasonKind.CASH)
     alpha, _ = seat(game, "Альфа", "Браво")
-    actions.top_up(game.pk, key(), None, alpha.pk)
     page = phone(reverse("live:board", args=[game.pk]))
-
     page.get_by_label("Выход: Альфа").click()
     # htmx focuses the autofocus field once the sheet is processed; typing before that is lost.
+    expect(page.locator("#exit-paid")).to_be_focused()
+    return page, alpha
+
+
+def open_chips(page):
+    page.locator("[data-open-chips]").click()
     expect(page.locator("#exit-chips")).to_be_focused()
-    page.locator("#exit-chips").fill("11230")
+
+
+def exit_figure(page, label):
+    return page.locator(".exit-figures div").filter(has_text=label).locator("dd")
+
+
+def assert_sheet_fits(page):
+    assert_touch_targets(page)
+    assert page.evaluate("document.documentElement.scrollWidth") <= PHONE["viewport"]["width"]
+    assert_clean(page)
+
+
+def record_exit(page, alpha):
+    """Save the sheet; what was stored: chips, money, the order of leaving."""
+    page.get_by_role("button", name="Записать выход").click()
+    expect(page.locator(".sheet-panel")).to_have_count(0)
+    alpha.refresh_from_db()
+    expect(page.locator(".toast")).to_contain_text(f"Выход: Альфа, выдано {alpha.payout}")
+    return alpha.chips_out, alpha.payout, alpha.out_order
+
+
+def test_cash_exit_takes_the_money_alone(phone):
+    page, alpha = open_exit(phone)
+    expect(page.locator("#exit-chips")).to_be_hidden()
+
+    page.locator("#exit-paid").fill("190")
+
+    expect(page.locator(".sheet-panel")).to_contain_text("= 19 000 фишек")
+    expect(exit_figure(page, "Итог игрока")).to_have_text("+140")
+    expect(exit_figure(page, "На столе")).to_have_count(0)
+    assert_sheet_fits(page)
+    assert record_exit(page, alpha) == (19000, 190, 1)
+    assert_clean(page)
+
+
+def test_cash_exit_with_more_chips_than_money(phone):
+    page, alpha = open_exit(phone)
+    paid, chips = page.locator("#exit-paid"), page.locator("#exit-chips")
+    paid.fill("150")
+    open_chips(page)
+    expect(chips).to_have_value("15000")
+
+    paid.fill("140")  # not typed by hand yet: the chips follow the money
+    expect(chips).to_have_value("14000")
+
+    chips.fill("16000")
+    paid.fill("150")
+    expect(exit_figure(page, "На столе")).to_have_text("10")
+    expect(chips).to_have_value("16000")
+    assert_sheet_fits(page)
+    assert record_exit(page, alpha) == (16000, 150, 1)
+
+
+def test_cash_exit_paying_more_than_the_chips_warns_and_saves(phone):
+    page, alpha = open_exit(phone)
+    page.locator("#exit-paid").fill("150")
+    open_chips(page)
+    warning = page.locator(".sheet-panel").get_by_text("Выдано больше, чем стоят фишки.")
+    expect(warning).to_have_count(0)
+
+    page.locator("#exit-chips").fill("14750")
+
+    expect(warning).to_be_visible()
+    assert_sheet_fits(page)
+    assert record_exit(page, alpha) == (14750, 150, 1)
+
+
+def test_cash_exit_from_the_chips_with_a_quick_amount(phone):
+    page, alpha = open_exit(phone)
+    open_chips(page)
+    chips = page.locator("#exit-chips")
+    expect(chips).to_have_value("")
+    chips.fill("11230")
     expect(page.locator("#exit-calc")).to_contain_text("112,30")
+
     page.locator("#exit-calc").get_by_role("button", name="110").click()
 
     expect(page.locator("#exit-paid")).to_have_value("110")
-    expect(page.locator("#exit-calc")).to_contain_text("2,30")
-    assert_touch_targets(page)
-
-    page.get_by_role("button", name="Записать выход").click()
-
-    expect(page.locator(".sheet-panel")).to_have_count(0)
-    expect(page.locator(".toast")).to_contain_text("Выход: Альфа, выдано 110")
-    alpha.refresh_from_db()
-    assert (alpha.chips_out, alpha.payout, alpha.out_order) == (11230, 110, 1)
-    assert_clean(page)
+    expect(chips).to_have_value("11230")
+    expect(exit_figure(page, "На столе")).to_have_text("2,30")
+    assert_sheet_fits(page)
+    assert record_exit(page, alpha) == (11230, 110, 1)
 
 
 def test_polling_shows_other_phones_but_not_while_typing(phone, settings):
@@ -158,15 +230,15 @@ def test_polling_shows_other_phones_but_not_while_typing(phone, settings):
     expect(page.locator(".stat-strip")).to_contain_text("150", timeout=5000)
 
     page.get_by_label("Выход: Альфа").click()
-    expect(page.locator("#exit-chips")).to_be_focused()
-    page.locator("#exit-chips").fill("123")
+    expect(page.locator("#exit-paid")).to_be_focused()
+    page.locator("#exit-paid").fill("123")
     actions.top_up(game.pk, key(), None, alpha.pk)
     # A poll comes due while the organizer types (live.js holds it back).
     polls = page.evaluate("window.polls")
     page.wait_for_function("polls => window.polls > polls", arg=polls)
 
-    expect(page.locator("#exit-chips")).to_have_value("123")
-    expect(page.locator("#exit-chips")).to_be_focused()
+    expect(page.locator("#exit-paid")).to_have_value("123")
+    expect(page.locator("#exit-paid")).to_be_focused()
     expect(page.locator(".stat-strip")).to_contain_text("150")  # the refresh waited
     assert_clean(page)
 

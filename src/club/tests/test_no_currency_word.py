@@ -176,11 +176,13 @@ def test_public_and_live_pages(organizer_client, client, club, award_rules):
     refused = pages.post(live("start_cash", tour.pk), {})
     assert "после завершения турнира" in refused
 
-    # Cash: the exit sheet and a chip stack worth a fractional amount (11 230 chips = 112,30).
+    # Cash: the exit sheet, its hint for the money alone, and a chip stack worth a fractional
+    # amount (11 230 chips = 112,30).
     cash = live_game(SeasonKind.CASH)
     alpha, _ = seat(cash, "Индия-3", "Джульетта-3")
     pages.get(live("board", cash.pk))
     pages.get(live("exit", cash.pk, alpha.pk))
+    assert "фишек" in pages.get(live("exit_preview", cash.pk, alpha.pk), {"paid": "110"})
     preview = pages.get(live("exit_preview", cash.pk, alpha.pk), {"chips": "11230", "paid": "110"})
     assert "112,30" in preview
     pages.get(live("close", cash.pk))

@@ -10,6 +10,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
+from club import achievements
 from club.models import Game, Result, Season, SeasonKind
 from club.tests.factories import (
     make_game,
@@ -49,6 +50,11 @@ def figure(page: str, label: str) -> str | None:
     """The content of the <dd> right after <dt>label</dt>; None when there is no such pair."""
     found = re.search(rf"<dt>{re.escape(label)}</dt>\s*<dd[^>]*>(.*?)</dd>", page, re.S)
     return found.group(1).strip() if found else None
+
+
+def plain(page: str) -> str:
+    """The text of a page without its tags, every run of spaces (no-break ones too) as one."""
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]*>", "", page))
 
 
 def page_urls(game, result):
@@ -604,56 +610,117 @@ class TestSeating:
 
 
 class TestExitSheet:
+    def leave(self, org, result, **data):
+        url = reverse("live:exit", args=[result.game_id, result.pk])
+        return org.post(url, {"key": str(uuid.uuid4())} | data, **HTMX)
+
+    def preview(self, org, result, **data):
+        return org.get(reverse("live:exit_preview", args=[result.game_id, result.pk]), data)
+
     def test_sheet(self, org, cash):
         game, (alpha, _) = cash
         response = org.get(reverse("live:exit", args=[game.pk, alpha.pk]))
         assert "Выход: Альфа" in response.text and "Записать выход" in response.text
+        assert "Фишек больше" in response.text
 
-    def test_preview(self, org, cash):
-        game, (alpha, _) = cash
-        url = reverse("live:exit_preview", args=[game.pk, alpha.pk])
+    @pytest.mark.parametrize(
+        ("rate", "paid", "hint"),
+        [(100, "190", "= 19 000 фишек"), (20, "190", "= 3 800 фишек"), (100, "0", "= 0 фишек")],
+    )
+    def test_preview_of_the_money_alone(self, org, rate, paid, hint):
+        game = live_game(SeasonKind.CASH, chips_per_lei=rate)
+        (alpha,) = seat(game, "Альфа")
+        text = self.preview(org, alpha, paid=paid).text
+        assert hint in plain(text)
+        assert figure(text, "Итог игрока") is not None
+        assert figure(text, "На столе") is None
 
-        response = org.get(url, {"chips": "11230", "paid": "110"})
+    @pytest.mark.parametrize("paid", ["", "-5", "abc"])
+    def test_preview_without_a_valid_amount_has_no_hint(self, org, cash, paid):
+        _, (alpha, _) = cash
+        assert not re.search(r"= \d", plain(self.preview(org, alpha, paid=paid).text))
 
-        calc = response.context["calc"]
-        assert calc.quick == [112, 110, 100]
-        assert "11 230</span> фишек = <span" in response.text
-        assert "112,30" in response.text
+    def test_preview_with_chips(self, org, cash):
+        _, (alpha, _) = cash
+
+        response = self.preview(org, alpha, chips="11230", paid="110")
+
+        assert response.context["calc"].quick == [112, 110, 100]
+        assert "11 230 фишек = 112,30" in plain(response.text)
         assert figure(response.text, "На столе") == "2,30"  # left on the table: 112,30 - 110
         assert "+60" in response.text  # 110 - 50
 
     def test_preview_quick_amounts_are_unique(self, org, cash):
-        game, (alpha, _) = cash
-        url = reverse("live:exit_preview", args=[game.pk, alpha.pk])
-        assert org.get(url, {"chips": "10000"}).context["calc"].quick == [100]
-        assert org.get(url, {"chips": "4570"}).context["calc"].quick == [45, 40, 0]
+        _, (alpha, _) = cash
+        assert self.preview(org, alpha, chips="10000").context["calc"].quick == [100]
+        assert self.preview(org, alpha, chips="4570").context["calc"].quick == [45, 40, 0]
 
     def test_preview_warns_when_paying_more_than_the_chips(self, org, cash):
-        game, (alpha, _) = cash
-        url = reverse("live:exit_preview", args=[game.pk, alpha.pk])
-        assert "больше, чем стоят фишки" in org.get(url, {"chips": "100", "paid": "5"}).text
+        _, (alpha, _) = cash
+        text = self.preview(org, alpha, chips="100", paid="5").text
+        assert text.count("Выдано больше, чем стоят фишки.") == 1
+        assert "Выдано больше" not in self.preview(org, alpha, chips="500", paid="5").text
 
-    def test_record(self, org, cash):
-        game, (alpha, _) = cash
-        response = org.post(
-            reverse("live:exit", args=[game.pk, alpha.pk]),
-            {"key": str(uuid.uuid4()), "chips": "11230", "paid": "112"},
-            **HTMX,
-        )
+    @pytest.mark.parametrize(
+        ("data", "stored"),
+        [
+            ({"paid": "112"}, (11200, 112)),
+            ({"paid": "0"}, (0, 0)),
+            ({"paid": "110", "chips": "11230"}, (11230, 110)),
+            ({"paid": "50", "chips": "4750"}, (4750, 50)),  # worth less: a warning, not a refusal
+        ],
+    )
+    def test_record(self, org, cash, data, stored):
+        _, (alpha, _) = cash
+        response = self.leave(org, alpha, **data)
         assert response.status_code == 200
-        alpha = fresh(alpha)
-        assert (alpha.chips_out, alpha.payout, alpha.out_order) == (11230, 112, 1)
         assert 'id="sheet" hx-swap-oob="true"></div>' in response.text
+        alpha = fresh(alpha)
+        assert (alpha.chips_out, alpha.payout, alpha.out_order) == (*stored, 1)
 
-    def test_invalid_input_stays_in_the_sheet(self, org, cash):
-        game, (alpha, _) = cash
-        response = org.post(
-            reverse("live:exit", args=[game.pk, alpha.pk]),
-            {"key": str(uuid.uuid4()), "chips": "-5", "paid": ""},
-            **HTMX,
-        )
+    @pytest.mark.parametrize(
+        ("data", "error"),
+        [
+            ({}, None),
+            ({"paid": ""}, None),
+            ({"paid": "-5"}, None),
+            ({"paid": "abc"}, None),
+            ({"paid": "10.5"}, None),
+            ({"paid": "1000001"}, None),
+            ({"paid": "50", "chips": ""}, "Введите фишки."),
+            ({"paid": "50", "chips": "-5"}, None),
+            ({"paid": "50", "chips": "5000.5"}, None),
+        ],
+    )
+    def test_refused_in_the_sheet(self, org, cash, data, error):
+        _, (alpha, _) = cash
+        logged = LiveAction.objects.count()
+        response = self.leave(org, alpha, **data)
         assert (response["HX-Retarget"], response["HX-Reswap"]) == ("#sheet", "innerHTML")
-        assert fresh(alpha).out_order is None
+        assert "field-error" in response.text
+        if error:
+            assert response.text.count(error) == 1
+        alpha = fresh(alpha)
+        assert (alpha.chips_out, alpha.payout, alpha.out_order) == (None, 0, None)
+        assert LiveAction.objects.count() == logged
+
+    def test_chips_left_on_the_table_reach_the_sheet_and_the_patron_title(self, org, cash):
+        game, (alpha, bravo) = cash
+        self.leave(org, alpha, paid="150", chips="16000")
+        self.leave(org, bravo, paid="40")
+        act(org, game, "close")
+
+        sheet = org.get(reverse("game_detail", args=[game.pk]))
+        assert {r.player.name: r.pot for r in sheet.context["results"]} == {"Альфа": 10, "Браво": 0}
+        assert "фишек 16 000 · на столе 10" in plain(sheet.text)
+
+        for today, running in (
+            (datetime.date(2026, 10, 1), True),
+            (datetime.date(2027, 1, 1), False),
+        ):
+            (patron,) = [t for t in achievements.load(today).titles if t.code == "patron"]
+            assert (patron.running, patron.holders) == (running, (alpha.player_id,))
+            assert patron.shared_metric == "оставлено 10"
 
 
 class TestResults:

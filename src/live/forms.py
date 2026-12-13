@@ -6,6 +6,11 @@ from django.utils import timezone
 from club.models import BlindStructure, Player, Season, SeasonKind
 from live.actions import SEASON_BLINDS
 
+# The columns are 32-bit and the chips are computed as paid x rate: a slip of the keypad is
+# refused here, not by the database.
+MAX_EXIT_PAID = 1_000_000
+MAX_EXIT_CHIPS = 1_000_000_000
+
 
 class StartForm(forms.Form):
     """The season is not chosen: start_game resolves it from the kind and the date's year."""
@@ -63,19 +68,34 @@ class NewPlayerForm(forms.ModelForm):
 
 
 class ExitForm(forms.Form):
-    """A cash player's exit: final stack and cash paid, whole numbers."""
+    """A cash player's exit: the cash paid, and the final stack only when the organizer opened
+    its field ("Фишек больше"); closed, cleaned ``chips`` is None and the action computes it."""
 
     key = forms.UUIDField(widget=forms.HiddenInput)
-    chips = forms.IntegerField(
-        label="Фишек на выходе",
-        min_value=0,
-        widget=forms.NumberInput(attrs={"inputmode": "numeric", "autocomplete": "off"}),
-    )
     paid = forms.IntegerField(
         label="Выдано",
         min_value=0,
+        max_value=MAX_EXIT_PAID,
         widget=forms.NumberInput(attrs={"inputmode": "numeric", "autocomplete": "off"}),
     )
+    chips = forms.IntegerField(
+        label="Фишек на выходе",
+        required=False,
+        min_value=0,
+        max_value=MAX_EXIT_CHIPS,
+        widget=forms.NumberInput(attrs={"inputmode": "numeric", "autocomplete": "off"}),
+    )
+
+    @property
+    def chips_open(self) -> bool:
+        """Whether the chips field was open: closed it is disabled, so the browser omits it."""
+        return self.is_bound and "chips" in self.data
+
+    def clean(self):
+        cleaned = super().clean()
+        if self.chips_open and cleaned.get("chips") is None and "chips" not in self.errors:
+            self.add_error("chips", "Введите фишки.")
+        return cleaned
 
 
 def parse_int(value: str | None, *, minimum: int = 0) -> int | None:

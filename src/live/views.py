@@ -1080,6 +1080,7 @@ def seat_new(request, pk: int):
 class ExitCalc:
     chips: int | None
     paid: int | None
+    paid_chips: int | None
     value: Fraction | None
     quick: list[int]
     pot: Fraction | None
@@ -1087,8 +1088,9 @@ class ExitCalc:
 
 
 def exit_calc(result: Result, chips: int | None, paid: int | None, chips_per_lei: int) -> ExitCalc:
-    """What the exit sheet shows: the stack in lei, quick cash amounts (floor, down to 10, down
-    to 50), what this exit leaves on the table and the player's net after it."""
+    """What the exit sheet shows: the cash paid in chips, the stack in lei, quick cash
+    amounts (floor, down to 10, down to 50), what this exit leaves on the table and the player's
+    net after it."""
     value = stats.chips_value(chips, chips_per_lei) if chips is not None else None
     quick = []
     if value is not None:
@@ -1098,7 +1100,8 @@ def exit_calc(result: Result, chips: int | None, paid: int | None, chips_per_lei
                 quick.append(amount)
     pot = value - paid if value is not None and paid is not None else None
     net = result.payout + paid - result.buyin if paid is not None else None
-    return ExitCalc(chips, paid, value, quick, pot, net)
+    paid_chips = paid * chips_per_lei if paid is not None else None
+    return ExitCalc(chips, paid, paid_chips, value, quick, pot, net)
 
 
 def _cash_row(game: Game, result_pk: int) -> Result:
@@ -1113,6 +1116,7 @@ def exit_sheet(request, pk: int, result_pk: int):
     if not game.is_live:
         return gone(request, pk)
     result = _cash_row(game, result_pk)
+    rate = game.season.chips_per_lei
     if request.method == "POST":
         form = ExitForm(request.POST)
         if form.is_valid():
@@ -1133,6 +1137,7 @@ def exit_sheet(request, pk: int, result_pk: int):
         if request.method == "POST"
         else (None, None)
     )
+    calc = exit_calc(result, chips, paid, rate)
     response = render(
         request,
         "live/_exit_sheet.html",
@@ -1140,7 +1145,11 @@ def exit_sheet(request, pk: int, result_pk: int):
             "game": game,
             "result": result,
             "form": form,
-            "calc": exit_calc(result, chips, paid, game.season.chips_per_lei),
+            "calc": calc,
+            "rate": rate,
+            "chips_open": form.chips_open,
+            # Typed by the organizer, so the sheet must not recompute it from the money.
+            "chips_by_hand": form.chips_open and chips is not None and chips != calc.paid_chips,
         },
     )
     if request.method == "POST":
@@ -1160,7 +1169,11 @@ def exit_preview(request, pk: int, result_pk: int):
         parse_int(request.GET.get("paid")),
         game.season.chips_per_lei,
     )
-    return render(request, "live/_exit_calc.html", {"game": game, "result": result, "calc": calc})
+    return render(
+        request,
+        "live/_exit_calc.html",
+        {"game": game, "result": result, "calc": calc, "chips_open": "chips" in request.GET},
+    )
 
 
 @organizer_required
