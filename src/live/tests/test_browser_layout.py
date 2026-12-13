@@ -51,7 +51,10 @@ def test_board_and_close_layout(phone):  # noqa: F811
     page = phone(reverse("live:board", args=[cash.pk]))
     assert_layout(page)
     page.get_by_label("Выход: Чарли").click()
-    expect(page.locator("#exit-chips")).to_be_focused()
+    expect(page.locator("#exit-paid")).to_be_focused()
+    assert_layout(page)
+    page.locator("[data-open-chips]").click()
+    expect(page.locator("#exit-chips")).to_be_visible()
     assert_layout(page)
     assert_layout(phone(reverse("live:close", args=[cash.pk])))
 

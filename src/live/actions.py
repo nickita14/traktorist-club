@@ -709,6 +709,9 @@ def save_results(
 
 # Cash.
 
+# The largest value of Result.chips_out, a 32-bit column.
+MAX_CHIPS_OUT = 2_147_483_647
+
 
 def top_up(game_pk: int, key: uuid.UUID, user, result_pk: int) -> Outcome:
     def operation(game: Game) -> Change:
@@ -726,8 +729,14 @@ def top_up(game_pk: int, key: uuid.UUID, user, result_pk: int) -> Outcome:
     return perform(game_pk, key, user, operation)
 
 
-def cash_exit(game_pk: int, key: uuid.UUID, user, result_pk: int, chips: int, paid: int) -> Outcome:
+def cash_exit(
+    game_pk: int, key: uuid.UUID, user, result_pk: int, chips: int | None, paid: int
+) -> Outcome:
     """A player leaves the cash table with ``chips`` and is paid ``paid`` lei.
+
+    ``chips`` is None when the organizer entered only the money: the stack is then worth exactly
+    what was paid, at the season's rate. A given stack is stored as it is: worth more (the rest
+    stays on the table) or less (rounded in the player's favor; the sheet only warns).
 
     A player who comes back and leaves again adds to chips_out and payout, so chip value minus
     payout (what was left on the table) and the net stay right.
@@ -737,11 +746,14 @@ def cash_exit(game_pk: int, key: uuid.UUID, user, result_pk: int, chips: int, pa
         _require_kind(game, SeasonKind.CASH)
         result = _row(game, result_pk)
         _require_in(result)
+        stack = paid * game.season.chips_per_lei if chips is None else chips
+        if (result.chips_out or 0) + stack > MAX_CHIPS_OUT:
+            raise RuleError("Слишком много фишек: проверьте числа.")
         return _update(
             result,
             ActionKind.EXIT,
             f"Выход: {result.player.label}, выдано {paid}",
-            chips_out=Coalesce(F("chips_out"), 0) + chips,
+            chips_out=Coalesce(F("chips_out"), 0) + stack,
             payout=F("payout") + paid,
             out_order=_next_out_order(),
         )

@@ -714,7 +714,6 @@ def test_play_actions_wait_for_a_kept_tap(phone, settings, kind):  # noqa: F811
         if cash:
             page.locator(f'[hx-get="{reverse("live:exit", args=[game.pk, alpha.pk])}"]').click()
             form = page.locator(".sheet-panel form")
-            form.locator("input[name=chips]").fill("0")
             form.locator("input[name=paid]").fill("0")
             form.get_by_role("button", name="Записать выход").click()
         else:
@@ -755,7 +754,6 @@ def take_out(page, game, result):
     if game.season.kind == SeasonKind.CASH:
         page.get_by_role("button", name=f"Выход: {result.player.label}").click()
         sheet = page.locator(".sheet-panel")
-        sheet.locator("input[name=chips]").fill("0")
         sheet.locator("input[name=paid]").fill("0")
         sheet.get_by_role("button", name="Записать выход").click()
     else:

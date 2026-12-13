@@ -3,8 +3,14 @@ import datetime
 from django import forms
 from django.utils import timezone
 
+from club.formatting import format_money
 from club.models import BlindStructure, Player, Season, SeasonKind
-from live.actions import SEASON_BLINDS
+from live.actions import MAX_CHIPS_OUT, SEASON_BLINDS
+
+# A slip of the keypad is refused here, not by the database. A stack typed by hand is at most
+# EXIT_CHIPS_FACTOR times the chips of the largest payout at the season's rate.
+MAX_EXIT_PAID = 1_000_000
+EXIT_CHIPS_FACTOR = 10
 
 
 class StartForm(forms.Form):
@@ -63,19 +69,43 @@ class NewPlayerForm(forms.ModelForm):
 
 
 class ExitForm(forms.Form):
-    """A cash player's exit: final stack and cash paid, whole numbers."""
+    """A cash player's exit: the cash paid, and the final stack only when the organizer opened
+    its field ("Фишек больше"); closed, cleaned ``chips`` is None and the action computes it."""
 
     key = forms.UUIDField(widget=forms.HiddenInput)
-    chips = forms.IntegerField(
-        label="Фишек на выходе",
-        min_value=0,
-        widget=forms.NumberInput(attrs={"inputmode": "numeric", "autocomplete": "off"}),
-    )
     paid = forms.IntegerField(
         label="Выдано",
         min_value=0,
+        max_value=MAX_EXIT_PAID,
         widget=forms.NumberInput(attrs={"inputmode": "numeric", "autocomplete": "off"}),
     )
+    chips = forms.IntegerField(
+        label="Фишек на выходе",
+        required=False,
+        min_value=0,
+        widget=forms.NumberInput(attrs={"inputmode": "numeric", "autocomplete": "off"}),
+    )
+
+    def __init__(self, data=None, *, chips_per_lei: int, **kwargs):
+        super().__init__(data, **kwargs)
+        self.max_chips = min(MAX_EXIT_PAID * chips_per_lei * EXIT_CHIPS_FACTOR, MAX_CHIPS_OUT)
+
+    @property
+    def chips_open(self) -> bool:
+        """Whether the chips field was open: closed it is disabled, so the browser omits it."""
+        return self.is_bound and "chips" in self.data
+
+    def clean_chips(self) -> int | None:
+        chips = self.cleaned_data["chips"]
+        if chips is not None and chips > self.max_chips:
+            raise forms.ValidationError(f"Не больше {format_money(self.max_chips)}.")
+        return chips
+
+    def clean(self):
+        cleaned = super().clean()
+        if self.chips_open and cleaned.get("chips") is None and "chips" not in self.errors:
+            self.add_error("chips", "Введите фишки.")
+        return cleaned
 
 
 def parse_int(value: str | None, *, minimum: int = 0) -> int | None:

@@ -21,6 +21,9 @@
  *   sent; a row refused while focus is in it, or whose save failed, is marked unsaved until a
  *   save of that row succeeds.
  * - Quick amount buttons fill an input; the bottom sheet closes on its backdrop, "×" or Escape.
+ * - The exit sheet: "Фишек больше" opens the chips field with the chips of the cash given out; it
+ *   follows that amount until it is typed by hand or a quick amount is taken, and again once
+ *   it is cleared.
  * - The blind timer on the board counts its seconds down from what the server rendered and
  *   refreshes the board when the level runs out.
  * - The start form hides the blind timer field while "Кэш" is chosen (a tournament-only field);
@@ -448,6 +451,48 @@
     }
   });
 
+  // The exit sheet. Closed, the chips field is disabled and not posted: the server counts the
+  // chips from the cash. Open, it follows the cash until the stack is typed by hand.
+  const exitChips = (form) => form.querySelector('input[name="chips"]');
+
+  function followPaid(form) {
+    const paid = form.querySelector('input[name="paid"]').value;
+    exitChips(form).value = /^\d+$/.test(paid)
+      ? String(Number(paid) * Number(form.dataset.rate))
+      : "";
+  }
+
+  function openChips(button) {
+    const form = button.closest("[data-exit-form]");
+    const chips = exitChips(form);
+    button.hidden = true;
+    form.querySelector("[data-exit-chips]").hidden = false;
+    chips.disabled = false;
+    followPaid(form);
+    chips.focus();
+    chips.select();
+    htmx.trigger(chips, "chips-open"); // its own event: "input" would mean typed by hand
+  }
+
+  document.addEventListener("input", (event) => {
+    const field = event.target;
+    const form = field.form;
+    if (!form?.matches("[data-exit-form]")) {
+      return;
+    }
+    const chips = exitChips(form);
+    if (field === chips) {
+      const typed = chips.value !== "";
+      chips.toggleAttribute("data-manual", typed);
+      if (!typed) {
+        followPaid(form); // cleared: follows the cash again, at once
+        chips.select(); // the next digit replaces it, so a stack can still be retyped
+      }
+    } else if (!chips.disabled && !("manual" in chips.dataset)) {
+      followPaid(form);
+    }
+  });
+
   // Before htmx sees the event (capture): the row is no longer unsaved work, and the save gets
   // its own key.
   document.addEventListener(
@@ -573,10 +618,17 @@
       retry();
     } else if (target.closest("[data-close-sheet]")) {
       closeSheet();
+    } else if (target.closest("[data-open-chips]")) {
+      openChips(target.closest("[data-open-chips]"));
     } else if (target.closest("[data-fill]")) {
       const button = target.closest("[data-fill]");
       const input = document.querySelector(button.dataset.fill);
       if (input) {
+        // A quick amount is cash for the stack on screen: the chips stay as they are.
+        const form = input.closest("[data-exit-form]");
+        if (form) {
+          exitChips(form).dataset.manual = "";
+        }
         input.value = button.dataset.value;
         input.dispatchEvent(new Event("input", { bubbles: true }));
       }
