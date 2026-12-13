@@ -704,6 +704,32 @@ class TestExitSheet:
         assert (alpha.chips_out, alpha.payout, alpha.out_order) == (None, 0, None)
         assert LiveAction.objects.count() == logged
 
+    @pytest.mark.parametrize(
+        ("rate", "limit"), [(20, 200_000_000), (100, 1_000_000_000), (1000, actions.MAX_CHIPS_OUT)]
+    )
+    def test_chips_are_capped_at_the_season_rate(self, org, rate, limit):
+        game = live_game(SeasonKind.CASH, chips_per_lei=rate)
+        (alpha,) = seat(game, "Альфа")
+        sheet = org.get(reverse("live:exit", args=[game.pk, alpha.pk])).text
+        assert f'max="{limit}"' in sheet
+
+        refused = self.leave(org, alpha, paid="1", chips=str(limit + 1))
+        assert refused["HX-Retarget"] == "#sheet"
+        assert f"Не больше {limit:,}.".replace(",", " ") in plain(refused.text)
+        assert fresh(alpha).out_order is None
+
+        self.leave(org, alpha, paid="1", chips=str(limit))
+        assert fresh(alpha).chips_out == limit
+
+    def test_sum_over_the_column_is_a_message_not_an_error(self, org, cash):
+        game, (alpha, _) = cash
+        actions.cash_exit(game.pk, key(), None, alpha.pk, actions.MAX_CHIPS_OUT, 0)
+        actions.cash_return(game.pk, key(), None, alpha.pk)
+        response = self.leave(org, alpha, paid="1")
+        assert response.status_code == 200
+        assert "Слишком много фишек" in response.text
+        assert fresh(alpha).out_order is None
+
     def test_chips_left_on_the_table_reach_the_sheet_and_the_patron_title(self, org, cash):
         game, (alpha, bravo) = cash
         self.leave(org, alpha, paid="150", chips="16000")

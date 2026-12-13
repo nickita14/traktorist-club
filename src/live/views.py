@@ -1118,7 +1118,7 @@ def exit_sheet(request, pk: int, result_pk: int):
     result = _cash_row(game, result_pk)
     rate = game.season.chips_per_lei
     if request.method == "POST":
-        form = ExitForm(request.POST)
+        form = ExitForm(request.POST, chips_per_lei=rate)
         if form.is_valid():
             data = form.cleaned_data
             try:
@@ -1131,7 +1131,7 @@ def exit_sheet(request, pk: int, result_pk: int):
                 return gone(request, pk)
             return refresh(request, pk, outcome=outcome)
     else:
-        form = ExitForm(initial=_fresh())
+        form = ExitForm(initial=_fresh(), chips_per_lei=rate)
     chips, paid = (
         (parse_int(request.POST.get("chips")), parse_int(request.POST.get("paid")))
         if request.method == "POST"

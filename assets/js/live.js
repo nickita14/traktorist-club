@@ -22,7 +22,8 @@
  *   save of that row succeeds.
  * - Quick amount buttons fill an input; the bottom sheet closes on its backdrop, "×" or Escape.
  * - The exit sheet: "Фишек больше" opens the chips field with the chips of the cash given out; it
- *   follows that amount until it is typed by hand or a quick amount is taken.
+ *   follows that amount until it is typed by hand or a quick amount is taken, and again once
+ *   it is cleared.
  * - The blind timer on the board counts its seconds down from what the server rendered and
  *   refreshes the board when the level runs out.
  * - The start form hides the blind timer field while "Кэш" is chosen (a tournament-only field);
@@ -481,7 +482,12 @@
     }
     const chips = exitChips(form);
     if (field === chips) {
-      chips.toggleAttribute("data-manual", chips.value !== ""); // cleared: follows again
+      const typed = chips.value !== "";
+      chips.toggleAttribute("data-manual", typed);
+      if (!typed) {
+        followPaid(form); // cleared: follows the cash again, at once
+        chips.select(); // the next digit replaces it, so a stack can still be retyped
+      }
     } else if (!chips.disabled && !("manual" in chips.dataset)) {
       followPaid(form);
     }

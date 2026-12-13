@@ -3,13 +3,14 @@ import datetime
 from django import forms
 from django.utils import timezone
 
+from club.formatting import format_money
 from club.models import BlindStructure, Player, Season, SeasonKind
-from live.actions import SEASON_BLINDS
+from live.actions import MAX_CHIPS_OUT, SEASON_BLINDS
 
-# The columns are 32-bit and the chips are computed as paid x rate: a slip of the keypad is
-# refused here, not by the database.
+# A slip of the keypad is refused here, not by the database. A stack typed by hand is at most
+# EXIT_CHIPS_FACTOR times the chips of the largest payout at the season's rate.
 MAX_EXIT_PAID = 1_000_000
-MAX_EXIT_CHIPS = 1_000_000_000
+EXIT_CHIPS_FACTOR = 10
 
 
 class StartForm(forms.Form):
@@ -82,14 +83,23 @@ class ExitForm(forms.Form):
         label="Фишек на выходе",
         required=False,
         min_value=0,
-        max_value=MAX_EXIT_CHIPS,
         widget=forms.NumberInput(attrs={"inputmode": "numeric", "autocomplete": "off"}),
     )
+
+    def __init__(self, data=None, *, chips_per_lei: int, **kwargs):
+        super().__init__(data, **kwargs)
+        self.max_chips = min(MAX_EXIT_PAID * chips_per_lei * EXIT_CHIPS_FACTOR, MAX_CHIPS_OUT)
 
     @property
     def chips_open(self) -> bool:
         """Whether the chips field was open: closed it is disabled, so the browser omits it."""
         return self.is_bound and "chips" in self.data
+
+    def clean_chips(self) -> int | None:
+        chips = self.cleaned_data["chips"]
+        if chips is not None and chips > self.max_chips:
+            raise forms.ValidationError(f"Не больше {format_money(self.max_chips)}.")
+        return chips
 
     def clean(self):
         cleaned = super().clean()

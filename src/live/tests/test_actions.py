@@ -335,6 +335,19 @@ class TestCash:
         )
         assert (outcome.action.after["chips_out"], outcome.action.after["payout"]) == (14750, 150)
 
+    def test_exit_refuses_more_chips_than_the_column_holds(self, cash):
+        game, (alpha, _) = cash
+        actions.cash_exit(game.pk, key(), None, alpha.pk, actions.MAX_CHIPS_OUT - 100, 0)
+        actions.cash_return(game.pk, key(), None, alpha.pk)
+        before, logged = row(alpha), LiveAction.objects.count()
+        for chips, paid in ((101, 0), (None, 2)):  # typed, and computed: the sum counts
+            with pytest.raises(RuleError, match="Слишком много фишек"):
+                actions.cash_exit(game.pk, key(), None, alpha.pk, chips, paid)
+        assert row(alpha) == before
+        assert LiveAction.objects.count() == logged
+        actions.cash_exit(game.pk, key(), None, alpha.pk, 100, 1)
+        assert row(alpha)["chips_out"] == actions.MAX_CHIPS_OUT
+
     def test_return_then_money_only_exit_adds_up(self, cash):
         game, (alpha, _) = cash
         actions.cash_exit(game.pk, key(), None, alpha.pk, 2500, 20)  # 5 left on the table

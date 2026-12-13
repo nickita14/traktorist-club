@@ -21,7 +21,7 @@
       <button type="button" class="btn-link exit-more" data-open-chips{% if chips_open %} hidden{% endif %}>Фишек больше</button>
       <label class="field" data-exit-chips{% if not chips_open %} hidden{% endif %}>
         <span class="field-label">Фишек на выходе</span>
-        <input id="exit-chips" class="live-input" type="number" name="chips" hx-get="{{ preview_url }}" hx-trigger="input delay:250ms, chips-open" hx-target="#exit-calc" hx-swap="outerHTML" hx-include="closest form" hx-sync="closest .exit-inputs:replace" min="0" step="1" inputmode="numeric" autocomplete="off" value="{{ form.chips.value|default_if_none:'' }}" required{% if chips_by_hand %} data-manual{% endif %}{% if not chips_open %} disabled{% endif %}>
+        <input id="exit-chips" class="live-input" type="number" name="chips" hx-get="{{ preview_url }}" hx-trigger="input delay:250ms, chips-open" hx-target="#exit-calc" hx-swap="outerHTML" hx-include="closest form" hx-sync="closest .exit-inputs:replace" min="0" max="{{ form.max_chips }}" step="1" inputmode="numeric" autocomplete="off" value="{{ form.chips.value|default_if_none:'' }}" required{% if chips_by_hand %} data-manual{% endif %}{% if not chips_open %} disabled{% endif %}>
         {% for error in form.chips.errors %}<span class="field-error">{{ error }}</span>{% endfor %}
       </label>
     </div>

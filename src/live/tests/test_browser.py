@@ -188,6 +188,25 @@ def test_cash_exit_with_more_chips_than_money(phone):
     assert record_exit(page, alpha) == (16000, 150, 1)
 
 
+def test_cash_exit_cleared_chips_follow_the_money_again(phone):
+    page, alpha = open_exit(phone)
+    page.locator("#exit-paid").fill("150")
+    open_chips(page)
+    chips = page.locator("#exit-chips")
+    chips.fill("160")
+
+    for _ in "160":
+        chips.press("Backspace")
+    expect(chips).to_have_value("15000")
+
+    chips.press_sequentially("16000")  # retyped, not added to the filled in value
+    expect(chips).to_have_value("16000")
+    chips.fill("")
+    expect(chips).to_have_value("15000")
+    expect(exit_figure(page, "На столе")).to_have_text("0")
+    assert record_exit(page, alpha) == (15000, 150, 1)
+
+
 def test_cash_exit_paying_more_than_the_chips_warns_and_saves(phone):
     page, alpha = open_exit(phone)
     page.locator("#exit-paid").fill("150")

@@ -709,6 +709,9 @@ def save_results(
 
 # Cash.
 
+# The largest value of Result.chips_out, a 32-bit column.
+MAX_CHIPS_OUT = 2_147_483_647
+
 
 def top_up(game_pk: int, key: uuid.UUID, user, result_pk: int) -> Outcome:
     def operation(game: Game) -> Change:
@@ -744,6 +747,8 @@ def cash_exit(
         result = _row(game, result_pk)
         _require_in(result)
         stack = paid * game.season.chips_per_lei if chips is None else chips
+        if (result.chips_out or 0) + stack > MAX_CHIPS_OUT:
+            raise RuleError("Слишком много фишек: проверьте числа.")
         return _update(
             result,
             ActionKind.EXIT,
